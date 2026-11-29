@@ -3087,6 +3087,11 @@ const PLAN_END = "2027-03-10";
 const PLAN_WEEKDAY_TARGET = 2;
 const PLAN_WEEKEND_TARGET = 3;
 
+// Every day BEFORE this date is forgiven: no carry-over, no red "missed" outline.
+// Today (Nov 29) also counts as complete. Carry-over starts fresh on this date.
+// To clear a backlog again later, just change this date.
+const PLAN_BACKLOG_RESET = "2026-11-30";
+
 const planNextDay = (s) => {
   const d = new Date(s + "T00:00:00Z");
   d.setUTCDate(d.getUTCDate() + 1);
@@ -3131,30 +3136,38 @@ const computePlan = (progress, today = todayKey()) => {
   const finished = today > PLAN_END;
   const active = !notStarted && !finished;
 
-  let solvedInPlan = 0, expectedBeforeToday = 0;
+  // Days before the reset date are forgiven, including today if today is before it
+  const forgiven = today < PLAN_BACKLOG_RESET;
+
+  let solvedInPlan = 0, solvedSinceReset = 0, expectedSinceReset = 0;
   const cells = PLAN_DAYS.map(d => {
     const done = solvedByDate[d.date] || 0;
     solvedInPlan += done;
-    if (d.date < today) expectedBeforeToday += d.target;
+    if (d.date >= PLAN_BACKLOG_RESET && d.date < today) {
+      expectedSinceReset += d.target;
+      solvedSinceReset += done;
+    }
     return { ...d, done };
   });
 
   const todayCell = cells.find(c => c.date === today) || null;
   const todayDone = todayCell ? todayCell.done : 0;
 
-  // CARRY-OVER: whatever you owed before today gets added to today's target
-  const pastSolved = solvedInPlan - todayDone;
-  const rawGap = pastSolved - expectedBeforeToday;     // >0 ahead, <0 behind
+  // CARRY-OVER: only days from the reset date onward count
+  const rawGap = solvedSinceReset - expectedSinceReset;   // >0 ahead, <0 behind
   const backlog = Math.max(0, -rawGap);
   const aheadBy = Math.max(0, rawGap);
   const baseTarget = todayCell ? todayCell.target : 0;
-  const todayTarget = baseTarget + backlog;
+
+  // If today is before the reset date, today is treated as complete
+  const todayTarget = forgiven ? todayDone : baseTarget + backlog;
   const remainingToday = active ? Math.max(0, todayTarget - todayDone) : 0;
 
   // state per day — the Dashboard heatmap uses this to outline plan days
   cells.forEach(c => {
     if (c.date > today) c.state = "future";
-    else if (c.date === today) c.state = c.done >= c.target ? "met" : "today";
+    else if (c.date === today) c.state = (forgiven || c.done >= c.target) ? "met" : "today";
+    else if (c.date < PLAN_BACKLOG_RESET) c.state = c.done >= c.target ? "met" : "skipped";
     else c.state = c.done >= c.target ? "met" : "missed";
   });
 
