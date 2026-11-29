@@ -42,7 +42,7 @@ const TOPIC_ARRAYS = {
         { id:51, name:"Longest Subarray with Sum K (Pos + Neg)", difficulty:"Easy",   lc:null, gfg:"https://bit.ly/3dyZdp3", yt:"https://youtu.be/frf7qxiN2qU" },
       ]},
       { id: "3.2", title: "Arrays — Medium", problems: [
-        { id:52, name:"2Sum Problem",                            difficulty:"Medium", lc:"https://leetcode.com/problems/two-sum/", gfg:"https://bit.ly/3SVYU8f", yt:"https://www.youtube.com/watch?v=UXDSeD9mN-k", patternTags:["Two Pointer", "Hashing"] },
+        { id:52, name:"2Sum Problem",                            difficulty:"Medium", lc:"https://leetcode.com/problems/two-sum/", gfg:"https://www.geeksforgeeks.org/problems/key-pair5616/1", yt:"https://www.youtube.com/watch?v=UXDSeD9mN-k", patternTags:["Two Pointer", "Hashing"] },
         { id:53, name:"Sort an Array of 0s, 1s and 2s",         difficulty:"Medium", lc:"https://leetcode.com/problems/sort-colors/", gfg:"https://bit.ly/3dsROaZ", yt:"https://www.youtube.com/watch?v=tp8JIuCXBaU", patternTags:["Two Pointer"] },
         { id:54, name:"Majority Element (> n/2 times)",         difficulty:"Medium", lc:"https://leetcode.com/problems/majority-element/", gfg:"https://bit.ly/3SSpeA3", yt:"https://www.youtube.com/watch?v=nP_ns3uSh80" },
         { id:55, name:"Kadane's Algorithm — Maximum Subarray Sum", difficulty:"Medium", lc:"https://leetcode.com/problems/maximum-subarray/", gfg:"https://bit.ly/3dzyloY", yt:"https://www.youtube.com/watch?v=AHZpyENo7k4", patternTags:["Kadane's Algorithm", "DP"] },
