@@ -3083,7 +3083,7 @@ function DailyPlanner() {
 // CHALLENGE PLAN  (2 problems on weekdays, 3 on weekends — missed ones carry over)
 // ════════════════════════════════════════════════════════════════════════════
 const PLAN_START = "2026-11-17";
-const PLAN_END = "2027-03-10";
+const PLAN_END = "2027-03-17";
 const PLAN_WEEKDAY_TARGET = 2;
 const PLAN_WEEKEND_TARGET = 3;
 
