@@ -3481,6 +3481,158 @@ function ChallengePlan({ progress, onSelectProblem, onNavigate }) {
 // ════════════════════════════════════════════════════════════════════════════
 // NAV
 // ════════════════════════════════════════════════════════════════════════════
+// ════════════════════════════════════════════════════════════════════════════
+// PYTHON 30-DAY PLAN  (unfinished items carry over to the next day)
+// ════════════════════════════════════════════════════════════════════════════
+const PY_PLAYLIST_ID = "PLKnIA16_Rmvb1RYR-iTA_hzckhdONtSW4";
+const PY_REPO = "https://github.com/campusx-official/100-days-of-python-programming";
+// Optional exact links: videoNumber: "YouTube video ID" (the part after v= in the URL)
+const PY_VIDEO_IDS = {};
+const pyVideoUrl = (n) => PY_VIDEO_IDS[n]
+  ? `https://www.youtube.com/watch?v=${PY_VIDEO_IDS[n]}&list=${PY_PLAYLIST_ID}`
+  : `https://www.youtube.com/playlist?list=${PY_PLAYLIST_ID}&playnext=1&index=${n}`;
+
+// [videos, title, minutes, task]
+const PY_WEEKS = [
+    ["Week 1 — Foundations", "Videos 1–11", [
+      ["Videos 1–2","Print, Data Types",15,"Set up Python, code along"],
+      ["Videos 3–4","Comments, Variables",13,"Retype every example"],
+      ["Videos 5–6","Keywords, Input",19,"Name/age input script"],
+      ["Videos 7–8","Type Conversion, Literals",18,"5 conversion exercises"],
+      ["Video 9","Operators",16,"Calculator logic practice"],
+      ["Videos 10–11","If-else, Indentation",22,"Grade checker, BMI checker"],
+      ["No new videos","Revision + Rest",0,"Rewrite all Week 1 code without watching"]
+    ]],
+    ["Week 2 — Loops & Strings", "Videos 12–23", [
+      ["Videos 12–13","While Loop, Guessing Game",20,"Build guessing game"],
+      ["Videos 14–15","For, Nested Loops",17,"Print 10 star patterns"],
+      ["Videos 16–18","Break/Continue, Built-ins, Modules",28,"Explore math/random modules"],
+      ["Videos 19–20","Strings, Indexing/Slicing",17,"10 slicing challenges"],
+      ["Videos 21–23","String Ops, String Functions",33,"Palindrome & word-counter"],
+      ["No new videos","Revision",0,"Solve 10 problems from practice set"]
+    ]],
+    ["Week 3 — Data Structures & Functions", "Videos 24–31", [
+      ["Video 24","Lists",34,"15 list exercises"],
+      ["Videos 25–26","Tuples, Sets",30,"Compare use-cases"],
+      ["Video 27","Dictionary",17,"Contacts/phonebook project"],
+      ["Video 28","Mutability & Garbage Collection",52,"Trace code, predict outputs"],
+      ["Video 29 · part 1","Functions",30,"Write 5 small functions"],
+      ["Video 29 · part 2","Functions",33,"Refactor earlier code into functions"],
+      ["Video 30","Recursion",45,"Fibonacci, factorial, Hanoi"],
+      ["Video 31","Lambda / Map / Filter / Reduce",35,"Solve 10 practice problems"]
+    ]],
+    ["Week 4 — OOP, Advanced & Projects", "Videos 32–40", [
+      ["Video 32 · part 1","OOP: Classes & Objects",80,"Code along with the examples"],
+      ["Video 32 · part 2","OOP: Inheritance & more",80,"Code along with the examples"],
+      ["Video 32 · part 3","OOP: Polymorphism & more",80,"Bank/Student class system"],
+      ["Video 33","100 Problems overview",7,"Solve 15 problems"],
+      ["Video 34","Threading",19,"2-thread script"],
+      ["Videos 35–36","Iterators, Generators",63,"Custom iterator + generator"],
+      ["Videos 37–38","Login GUI, Wallpaper App",42,"Build both Tkinter apps"],
+      ["Video 39","Calculator GUI",30,"Add an extra feature"],
+      ["Video 40","News App + Final Review",34,"Build the app, then review the course"]
+    ]]
+  ];
+
+const PY_DAYS = PY_WEEKS.flatMap(w => w[2]).map(([videos, title, minutes, task], i) => {
+  const day = i + 1;
+  const range = (videos.match(/^Videos? ([\d–]+)/) || [])[1];
+  const part = (videos.match(/part \d/) || [""])[0];
+  const items = [];
+  if (range) {
+    const [from, to = from] = range.split("–").map(Number);
+    for (let n = from; n <= to; n++) items.push({ id: `${day}-v${n}`, video: n, text: `▶ Video ${n}${part ? " · " + part : ""}` });
+  }
+  items.push({ id: `${day}-task`, text: `🎯 ${task}` });
+  return { day, title, minutes, items };
+});
+
+const PY_LS = "dsa_python_plan_v1";
+const loadPyPlan = () => {
+  try {
+    const s = JSON.parse(localStorage.getItem(PY_LS));
+    if (s?.start && s.done) return s;
+  } catch {}
+  return { start: todayKey(), done: {} }; // done: { itemId: date ticked }
+};
+
+function PythonPlan() {
+  const [data, setData] = useState(loadPyPlan);
+  const [showAll, setShowAll] = useState(false);
+  useEffect(() => { try { localStorage.setItem(PY_LS, JSON.stringify(data)); } catch {} }, [data]);
+
+  const today = todayKey();
+  const dateOf = (d) => addDays(data.start, d.day - 1);
+  const completed = PY_DAYS.filter(d => d.items.every(i => data.done[i.id])).length;
+  // today's items + everything unfinished from earlier days (plus what you ticked today)
+  const queue = PY_DAYS.filter(d => dateOf(d) <= today)
+    .map(d => ({ ...d, items: d.items.filter(i => dateOf(d) === today || !data.done[i.id] || data.done[i.id] === today) }))
+    .filter(d => d.items.length);
+  const left = queue.reduce((n, d) => n + d.items.filter(i => !data.done[i.id]).length, 0);
+
+  const toggle = (id) => setData(prev => {
+    const done = { ...prev.done };
+    if (done[id]) delete done[id]; else done[id] = todayKey();
+    return { ...prev, done };
+  });
+  const reset = () => { if (window.confirm("Reset Python plan progress and restart from today?")) setData({ start: todayKey(), done: {} }); };
+
+  const linkStyle = { padding: "6px 12px", borderRadius: 8, fontSize: 12, fontWeight: 700, border: "1px solid #A78BFA40", background: "rgba(167,139,250,.12)", color: "#A78BFA" };
+
+  const renderDay = (d) => {
+    const date = dateOf(d);
+    const full = PY_DAYS[d.day - 1];
+    const [tag, color] = full.items.every(i => data.done[i.id]) ? ["✓ Completed", "#3FB950"]
+      : date < today ? ["Carried over", "#F85149"]
+      : date === today ? ["Today", "#A78BFA"] : ["Upcoming", "#8B949E"];
+    return (
+      <Card key={d.day} style={{ borderLeft: `3px solid ${color}` }}>
+        <div style={{ display: "flex", justifyContent: "space-between", gap: 8, marginBottom: 8 }}>
+          <div>
+            <div style={{ fontSize: 14, fontWeight: 700, color: "#E6EDF3" }}>Day {d.day} · {d.title}</div>
+            <div style={{ fontSize: 12, color: "#8B949E" }}>{planLabel(date)} · {d.minutes ? `${d.minutes} min` : "Flexible"}</div>
+          </div>
+          <span style={{ fontSize: 11, fontWeight: 700, color, whiteSpace: "nowrap" }}>{tag}</span>
+        </div>
+        {d.items.map(i => (
+          <div key={i.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "9px 0", borderTop: "1px solid #21262D" }}>
+            <label style={{ flex: 1, display: "flex", alignItems: "center", gap: 10, cursor: "pointer", fontSize: 13, color: data.done[i.id] ? "#8B949E" : "#C9D1D9", textDecoration: data.done[i.id] ? "line-through" : "none" }}>
+              <input type="checkbox" checked={!!data.done[i.id]} onChange={() => toggle(i.id)} style={{ width: 17, height: 17, flexShrink: 0, accentColor: "#3FB950" }} />
+              {i.text}
+            </label>
+            {i.video && <a href={pyVideoUrl(i.video)} target="_blank" rel="noopener noreferrer" style={linkStyle}>Watch</a>}
+          </div>
+        ))}
+      </Card>
+    );
+  };
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 16, maxWidth: 820, width: "100%", margin: "0 auto" }}>
+      <Card>
+        <SectionTitle>🐍 30-Day Python Plan · CampusX</SectionTitle>
+        <div style={{ fontSize: 13, color: "#C9D1D9", marginBottom: 8 }}>
+          {completed}/30 days completed ({Math.round((completed / 30) * 100)}%) · {today < data.start ? `starts ${planLabel(data.start)}` : `${left} item${left === 1 ? "" : "s"} left today`}
+        </div>
+        <ProgressBar value={completed} max={30} color="#A78BFA" height={6} />
+        <div style={{ fontSize: 12, color: "#8B949E", margin: "10px 0" }}>40 videos · 15h 34m · ~31 min/day</div>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <a href={`https://www.youtube.com/playlist?list=${PY_PLAYLIST_ID}`} target="_blank" rel="noopener noreferrer" style={linkStyle}>Playlist</a>
+          <a href={PY_REPO} target="_blank" rel="noopener noreferrer" style={linkStyle}>GitHub</a>
+          <button onClick={() => setShowAll(v => !v)} style={{ ...linkStyle, cursor: "pointer" }}>{showAll ? "Show today" : "Show all 30 days"}</button>
+          <button onClick={reset} style={{ ...linkStyle, cursor: "pointer", color: "#8B949E", borderColor: "#21262D", background: "#161B22" }}>Reset</button>
+          <label style={{ fontSize: 12, color: "#8B949E" }}>
+            Start date{" "}
+            <input type="date" value={data.start} onChange={e => e.target.value && setData(p => ({ ...p, start: e.target.value }))}
+              style={{ background: "#161B22", border: "1px solid #21262D", borderRadius: 6, color: "#C9D1D9", padding: "4px 8px", colorScheme: "dark" }} />
+          </label>
+        </div>
+      </Card>
+      {(showAll ? PY_DAYS : queue).map(renderDay)}
+    </div>
+  );
+}
+
 const NAV = [
   { id: "dashboard", label: "Dashboard",     icon: "⬡" },
   { id: "roadmap",   label: "A2Z Roadmap",   icon: "◈" },
@@ -3488,36 +3640,12 @@ const NAV = [
   { id: "practice",  label: "🎲 Practice",   icon: "" },
   { id: "planner",   label: "📅 Daily Planner", icon: "" },
   { id: "plan",      label: "🎯 Challenge Plan", icon: "" },
+  { id: "python",    label: "🐍 Python Plan", icon: "" },
 ];
 
 // ════════════════════════════════════════════════════════════════════════════
 // ROOT APP
 // ════════════════════════════════════════════════════════════════════════════
-// ════════════════════════════════════════════════════════════════════════════
-// BACKUP SEED (4 Dec 2026): loads once, merges, never deletes newer data
-// ════════════════════════════════════════════════════════════════════════════
-const BACKUP_SEED_LS = "dsa_backup_seed_2026_12_04";
-const BACKUP_SEED = {"progress":{"31":{"notes":"First, find the size of the array"},"38":{"status":"Solved","timesSolved":1,"mistakeTags":[],"notes":"optimal approach by comparing the arr[i] == largest.","lastSolved":"2026-11-19","revisionHistory":[{"stage":1,"dueDate":"2026-11-22","done":true,"doneDate":"2026-11-23"},{"stage":2,"dueDate":"2026-11-29","done":true,"doneDate":"2026-11-29"},{"stage":3,"dueDate":"2026-12-19","done":false}],"lastRevised":"2026-11-29"},"39":{"status":"Solved","timesSolved":1,"mistakeTags":[],"notes":"","lastSolved":"2026-11-21","revisionHistory":[{"stage":1,"dueDate":"2026-11-24","done":true,"doneDate":"2026-11-26"},{"stage":2,"dueDate":"2026-12-01","done":true,"doneDate":"2026-11-29"},{"stage":3,"dueDate":"2026-12-21","done":false}],"lastRevised":"2026-11-29"},"40":{"notes":"only optimal solution is fine . no need of brute and better just traverse the loop and check if greathe then or not","status":"Solved","timesSolved":1,"mistakeTags":[],"lastSolved":"2026-11-22","revisionHistory":[{"stage":1,"dueDate":"2026-11-25","done":true,"doneDate":"2026-11-26"},{"stage":2,"dueDate":"2026-12-02","done":true,"doneDate":"2026-11-29"},{"stage":3,"dueDate":"2026-12-22","done":false}],"lastRevised":"2026-11-29"},"41":{"notes":"error in return value type","status":"Solved","timesSolved":1,"mistakeTags":[],"lastSolved":"2026-11-23","revisionHistory":[{"stage":1,"dueDate":"2026-11-26","done":false},{"stage":2,"dueDate":"2026-12-03","done":false},{"stage":3,"dueDate":"2026-12-23","done":false}]},"42":{"notes":"store arr[0] in a temp variable and traverse the array and use arr[i-1] = arr[i],\nafter traversing arr[n-1] = temp.","status":"Solved","timesSolved":0,"mistakeTags":[],"lastSolved":"2026-11-23","revisionHistory":[{"stage":1,"dueDate":"2026-11-26","done":true,"doneDate":"2026-11-26"},{"stage":2,"dueDate":"2026-12-03","done":true,"doneDate":"2026-11-29"},{"stage":3,"dueDate":"2026-12-23","done":false}],"lastRevised":"2026-11-29"},"43":{"notes":"FOR BRUTE FORCE (LEFT ROTATION):\n1. First, store the first d elements of the array in a temporary vector (temp).\n2. Then, shift the remaining elements towards the left by d positions (arr[i-d] = arr[i]).\n3. After shifting, copy the elements stored in temp to the last d positions of the original array.\n4. Finally, print the rotated array.","status":"Solved","timesSolved":2,"mistakeTags":[],"lastSolved":"2026-11-26","revisionHistory":[{"stage":1,"dueDate":"2026-11-29","done":true,"doneDate":"2026-12-01"},{"stage":2,"dueDate":"2026-12-06","done":false},{"stage":3,"dueDate":"2026-12-26","done":false}],"lastRevised":"2026-12-01"},"44":{"notes":"FOR BRUTE FORCE: first store the non-zero element in the temp variable, then copy the non-zero to the original array (arr=temp), then add zero in the last, then print the array\n\nFOR OPTIMAL: initialize j = -1, then loop from 1 to n, then check if arr == 0. If 0, then do j = i and break the loop again. If j != -1, loop from j + 1 to n, then check if arr != 0, then swap and print the result","status":"Solved","timesSolved":0,"mistakeTags":[],"lastSolved":"2026-11-27","revisionHistory":[{"stage":1,"dueDate":"2026-11-30","done":false},{"stage":2,"dueDate":"2026-12-07","done":false},{"stage":3,"dueDate":"2026-12-27","done":false}]},"45":{"notes":"traverse the loop on the array, then compare arr == num; if found, return true, else false","status":"Solved","timesSolved":1,"mistakeTags":[],"lastSolved":"2026-11-23","revisionHistory":[{"stage":1,"dueDate":"2026-11-26","done":true,"doneDate":"2026-11-26"},{"stage":2,"dueDate":"2026-12-03","done":false},{"stage":3,"dueDate":"2026-12-23","done":false}],"lastRevised":"2026-11-26"},"46":{"notes":"FOR UNION (BRUTE FORCE): Create an empty set and insert both arrays in the set, then create an empty vector, and then insert all elements of the set in the vector. \n\nFOR INTERSECTION (BRUTE FORCE): Create an empty array for ans and one for the visited array of size arr2, then run two nested loop and compare arr1[i]==arr2[j]  and visited arr = 0, then add it into ans and mark visited arr = 1 and break, then print the ans","status":"Solved","timesSolved":0,"mistakeTags":[],"lastSolved":"2026-11-27","revisionHistory":[{"stage":1,"dueDate":"2026-11-30","done":false},{"stage":2,"dueDate":"2026-12-07","done":false},{"stage":3,"dueDate":"2026-12-27","done":false}]},"47":{"notes":"BRUTE FORCE: inner loop from 1 to n and initialize flag = 0 and outer loop from 0 to n-1, then compare arr[j] = i, then put flag = 1 and break the loop. After ending the outer loop, check if (flag == 0) return i\n\nBETTER SOLUTION: Initialize size = size()+1, then create a hash array of size n+1, 0, then loop from 0 to n-1, do hash[arr]=1, then loop from 1 to n, check if hash==0. return i at the end return -1 \n\nOPTIMAL: use the sum formula, then the for loop from arr, then sum-int_sum","status":"Solved","timesSolved":0,"mistakeTags":[],"lastSolved":"2026-11-27","revisionHistory":[{"stage":1,"dueDate":"2026-11-30","done":true,"doneDate":"2026-11-30"},{"stage":2,"dueDate":"2026-12-07","done":false},{"stage":3,"dueDate":"2026-12-27","done":false}],"lastRevised":"2026-11-30"},"48":{"notes":"Initialize count = 0 and maxi = 0. Traverse the array and check if arr[i] == 1. Count++ and maxi = max(count, maxi), and else count = 0, then return the maxi","status":"Solved","timesSolved":0,"mistakeTags":[],"lastSolved":"2026-11-28","revisionHistory":[{"stage":1,"dueDate":"2026-12-01","done":false},{"stage":2,"dueDate":"2026-12-08","done":false},{"stage":3,"dueDate":"2026-12-28","done":false}]},"49":{"notes":"BETTER SOL: first find the maximum in an array, then create a hash of max+1 with 0 elements and traverse the loop and mark in the hash, then if hash[arr]==1, return arr[i]\n\nOPTIMAL = use xor ","status":"Solved","timesSolved":1,"mistakeTags":[],"lastSolved":"2026-11-28","revisionHistory":[{"stage":1,"dueDate":"2026-12-01","done":false},{"stage":2,"dueDate":"2026-12-08","done":false},{"stage":3,"dueDate":"2026-12-28","done":false}]},"50":{"notes":"BRUTE FORCE APPROACH:\n\nInitialize:\narr = given array.\nk = required sum.\nlength = 0 // stores maximum subarray length.\nn = arr.size() // stores size of array.\nMain Processing:\nFor each starting index i from 0 to n-1:\na. sum = 0 // stores sum of current subarray.\nb. For each ending index j from i to n-1:\ni. Add arr[j] to sum.\nii. If (sum == k):\nCalculate current length as (j - i) + 1.\nUpdate length = max(length, current length).\niii. Continue checking the remaining elements.\n\nhttps://www.underratedcoder.com/compiler/wupp44j3t\n\n\n\n\n\n\n\nBETTER APPROACH =\n1. Initialize:\n- prefixSum = 0\n- maxLen = 0\n- map = {}  // stores {prefix_sum: first_occurrence_index}\n\n2. For each element arr[i] from i = 0 to n-1:\na. prefixSum += arr[i]\n   \nb. If prefixSum == k:\nmaxLen = i + 1   // subarray from 0 to i has sum k\n   \nc. If (prefixSum - k) exists in the map:\nsubarrayLen = i - map[prefix Sum [k]\nmaxLen = max(maxLen, subarrayLen)\n   \nd. If prefixSum is NOT in the map:\nmap[prefixSum] = i // store FIRST occurrence only","status":"Solved","timesSolved":0,"mistakeTags":[],"lastSolved":"2026-11-29","revisionHistory":[{"stage":1,"dueDate":"2026-12-02","done":false},{"stage":2,"dueDate":"2026-12-09","done":false},{"stage":3,"dueDate":"2026-12-29","done":false}]},"51":{"notes":"BRUTE FORCE APPROACH:\n\nInitialize:\narr = given array.\nk = required sum.\nlength = 0 // stores maximum subarray length.\nn = arr.size() // stores size of array.\nMain Processing:\nFor each starting index i from 0 to n-1:\na. sum = 0 // stores sum of current subarray.\nb. For each ending index j from i to n-1:\ni. Add arr[j] to sum.\nii. If (sum == k):\nCalculate current length as (j - i) + 1.\nUpdate length = max(length, current length).\niii. Continue checking the remaining elements.\n\nhttps://www.underratedcoder.com/compiler/wupp44j3t\n\n\n\n\n\n\n\nOPTIMAL APPROACH =\n1. Initialize:\n- prefixSum = 0\n- maxLen = 0\n- map = {}  // stores {prefix_sum: first_occurrence_index}\n\n2. For each element arr[i] from i = 0 to n-1:\na. prefixSum += arr[i]\n   \nb. If prefixSum == k:\nmaxLen = i + 1   // subarray from 0 to i has sum k\n   \nc. If (prefixSum - k) exists in the map:\nsubarrayLen = i - map[prefix Sum [k]\nmaxLen = max(maxLen, subarrayLen)\n   \nd. If prefixSum is NOT in the map:\nmap[prefixSum] = i // store FIRST occurrence only","status":"Solved","timesSolved":0,"mistakeTags":[],"lastSolved":"2026-11-29","revisionHistory":[{"stage":1,"dueDate":"2026-12-02","done":false},{"stage":2,"dueDate":"2026-12-09","done":false},{"stage":3,"dueDate":"2026-12-29","done":false}]},"52":{"notes":"BRUTE FORCE APPROACH = initialize a function vector 2 sum, then inner loop run from 0 to n and outer loop run from i+1 to n and check if arr[i]+arr[j] == target, return {i,}}\nUse this code in the int main function: vector<int> ans = two_sum();\nif (!ans.empty())\ncout << ans[0] << \" \" << ans[1];\nelse\ncout << \"No solution found\";\n}\n","status":"Solved","timesSolved":0,"mistakeTags":[],"lastSolved":"2026-11-29","revisionHistory":[{"stage":1,"dueDate":"2026-12-02","done":false},{"stage":2,"dueDate":"2026-12-09","done":false},{"stage":3,"dueDate":"2026-12-29","done":false}]},"53":{"notes":"BRUTE FORCE APPROACH -> MERGE SORT ALGORITHM\n\nFOR BETTER APPROACH -> TRAVERSE A LOOP AND COUNT NO. OF 0, 1, 2 AND RUN 3 FOR LOOPS AND MODIFY ARR.\n\nFOR OPTIMAL APPROACH -> USE DUTCH NATIONAL FLAG ALGORITHM\n\nINITIALIZE LOW =0 , MID =0  AND HIGH = N-1;\nTHEN ARR[MID]==0 SWAP ARR LOW AND HIGH\n\nARR[MID]==1   MID++ AND LOW ++\n\nARR[HIGH] =2 SWAP ARR MID AND ARR HIGH THEN HIGH-- ","status":"Solved","timesSolved":0,"mistakeTags":[],"lastSolved":"2026-11-30","revisionHistory":[{"stage":1,"dueDate":"2026-12-03","done":false},{"stage":2,"dueDate":"2026-12-10","done":false},{"stage":3,"dueDate":"2026-12-30","done":false}]},"54":{"notes":"FOR BRUTE FORCE APPROACH :  USE NESTED FOR LOOP AND INITIALISE CNT =0 AND CHECK IF ARR[I]==ARR[J] THEN CNT++ AND END FIRST FOR LOOP THEN CHECK IF CNT>N/2 RETURN ARR[I] ANF END SECOND LOOP.\n\nFOR BETTER APPROACH :  USE MAP  AND TRAVERSE A LOOP AND DO MAP++;\nTHEN USE AUTO ITERATOR AND AND CHECK IT.SECOND >N/2 THEN RETURN IT.SECOND.\n\nFOR OPTIMAL APPROACH :  INITIALIZE CNT =0 AND ELEMENT THEN TRAVERSE A LOOP AND CHECK IF CNT==0 DO CNT++ AND ELEMENT =ARR[I]\nELSE IF (ELEMENT == ARR[I] DO CNT++\nELSE DO CNT--\n\nINITIALIZE CNT1 =0 AND TRAVERSE A FOR LOOP AND CHECK IF ARR[I]==ELEMENT CNT1++\n\nAND IF(CNT>N/2) RETURN ELEMENT.\n\n\n\n\n","status":"Solved","timesSolved":0,"mistakeTags":[],"lastSolved":"2026-11-30","revisionHistory":[{"stage":1,"dueDate":"2026-12-03","done":false},{"stage":2,"dueDate":"2026-12-10","done":false},{"stage":3,"dueDate":"2026-12-30","done":false}]},"55":{"notes":"FOR BETTER SOLUTION: SAME AS GENERATING THE SUBARRAYS, USE TWO NESTED LOOPS AND STORE THE SUM, THEN CHECK THE MAXIMUM, THEN RETURN THE SUM.\n\n\nOPTIMAL APPROACH: INITIALISE SUM AND MAXIMUM AND TRAVERSE A FOR LOOP AND STORE SUM+=ARR[I] THEN CHECK IF SUM > MAXIMUM STORE SUM IN MAXIMUM AND CHECK SUM < 0, THEN SUM = 0\n\nRETURN MAXIMUM;","status":"Solved","timesSolved":0,"mistakeTags":[],"lastSolved":"2026-12-01","revisionHistory":[{"stage":1,"dueDate":"2026-12-04","done":false},{"stage":2,"dueDate":"2026-12-11","done":false},{"stage":3,"dueDate":"2026-12-31","done":false}]},"56":{"notes":"FOR BETTER SOLUTUION:   SAME AS GENERATE THE SUBARRAYS USE TWO NESTED LOOP AND STORE SUM THEN CHECK MAXIMUM THEN RETURN SUM.\n\n","status":"Solved","timesSolved":0,"mistakeTags":[],"lastSolved":"2026-12-01","revisionHistory":[{"stage":1,"dueDate":"2026-12-04","done":false},{"stage":2,"dueDate":"2026-12-11","done":false},{"stage":3,"dueDate":"2026-12-31","done":false}]},"57":{"notes":"OPTIMAL SOLUTION: INITIALISE PROFIT = 0 AND MINI = ARR[0]; THEN TRAVERSE A LOOP FROM 1 TO N AND CHECK COSR = ARR[I] - MINI  AND PROFIT = MAX OF PROFIT AND COST AND MINI= MIN OF MINI AND ARR[I]. ","status":"Solved","timesSolved":1,"mistakeTags":[],"lastSolved":"2026-12-02","revisionHistory":[{"stage":1,"dueDate":"2026-12-05","done":false},{"stage":2,"dueDate":"2026-12-12","done":false},{"stage":3,"dueDate":"2027-01-01","done":false}]},"58":{"status":"Solved","timesSolved":1,"mistakeTags":[],"notes":"","lastSolved":"2026-12-02","revisionHistory":[{"stage":1,"dueDate":"2026-12-05","done":false},{"stage":2,"dueDate":"2026-12-12","done":false},{"stage":3,"dueDate":"2027-01-01","done":false}]}},"activity":{"2026-11-19":1,"2026-11-21":1,"2026-11-22":1,"2026-11-23":4,"2026-11-26":5,"2026-11-27":3,"2026-11-28":2,"2026-11-29":7,"2026-11-30":3,"2026-12-01":3,"2026-12-02":2}};
-
-(() => {
-  try {
-    if (localStorage.getItem(BACKUP_SEED_LS)) return;
-    const progress = JSON.parse(localStorage.getItem(LS)) || {};
-    Object.entries(BACKUP_SEED.progress).forEach(([id, saved]) => {
-      const current = progress[id] || {};
-      // keep a newer status from this browser, otherwise take the backup
-      progress[id] = current.status && current.status !== "Not Started"
-        ? { ...saved, ...current, notes: current.notes || saved.notes || "" }
-        : { ...current, ...saved };
-    });
-    const activity = loadActivity();
-    Object.entries(BACKUP_SEED.activity).forEach(([date, n]) => { activity[date] = Math.max(activity[date] || 0, n); });
-    save(progress);
-    saveActivity(activity);
-    localStorage.setItem(BACKUP_SEED_LS, "1");
-  } catch {}
-})();
-
 export default function App() {
   const [page, setPage] = useState("dashboard");
   const [selected, setSelected] = useState(null);
@@ -3746,6 +3874,7 @@ export default function App() {
                 : page === "problems" ? <ProblemList progress={progress} onSelect={p => setSelected(p)} />
                   : page === "practice" ? <PracticeMode progress={progress} practice={practice} setPractice={setPractice} onSelectProblem={p => setSelected(p)} />
                     : page === "planner" ? <DailyPlanner />
+                    : page === "python" ? <PythonPlan />
                     : page === "plan" ? <ChallengePlan progress={progress} onSelectProblem={p => setSelected(p)} onNavigate={navigate} />
                     : null
           }
