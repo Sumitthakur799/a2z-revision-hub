@@ -3526,11 +3526,11 @@ const PY_WEEKS = [
       ["Video 32 · part 2","OOP: Inheritance & more",80,"Code along with the examples"],
       ["Video 32 · part 3","OOP: Polymorphism & more",80,"Bank/Student class system"],
       ["Video 33","100 Problems overview",7,"Solve 15 problems"],
-      ["Video 34","Threading",19,"2-thread script"],
+      ["No new videos","Exception Handling",0,"Calculator that does not crash on wrong input"],
       ["Videos 35–36","Iterators, Generators",63,"Custom iterator + generator"],
-      ["Videos 37–38","Login GUI, Wallpaper App",42,"Build both Tkinter apps"],
-      ["Video 39","Calculator GUI",30,"Add an extra feature"],
-      ["Video 40","News App + Final Review",34,"Build the app, then review the course"]
+      ["No new videos","File Handling, CSV, JSON",0,"Save and load student marks"],
+      ["No new videos","Comprehensions & Scope (LEGB)",0,"Rewrite old loops as comprehensions"],
+      ["No new videos","Modules, pip, venv + Final Review",0,"Split the marks program into 2–3 files"]
     ]]
   ];
 
@@ -3615,7 +3615,7 @@ function PythonPlan() {
           {completed}/30 days completed ({Math.round((completed / 30) * 100)}%) · {today < data.start ? `starts ${planLabel(data.start)}` : `${left} item${left === 1 ? "" : "s"} left today`}
         </div>
         <ProgressBar value={completed} max={30} color="#A78BFA" height={6} />
-        <div style={{ fontSize: 12, color: "#8B949E", margin: "10px 0" }}>40 videos · 15h 34m · ~31 min/day</div>
+        <div style={{ fontSize: 12, color: "#8B949E", margin: "10px 0" }}>35 videos · about 13h 24m · 4 days of extra practice topics</div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
           <a href={`https://www.youtube.com/playlist?list=${PY_PLAYLIST_ID}`} target="_blank" rel="noopener noreferrer" style={linkStyle}>Playlist</a>
           <a href={PY_REPO} target="_blank" rel="noopener noreferrer" style={linkStyle}>GitHub</a>
