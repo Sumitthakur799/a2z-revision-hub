@@ -2630,9 +2630,99 @@ function getTestcases(problem) {
 // ════════════════════════════════════════════════════════════════════════════
 // NOTES MODAL
 // ════════════════════════════════════════════════════════════════════════════
+// Notes are saved as plain text with **bold** and ^^highlight^^ markers (hidden in the editor)
+const HIGHLIGHT_BG = "rgb(250, 204, 21)";
+const FORMAT_RE = /(\*\*(?=\S)[^\n]*?\S\*\*|\^\^(?=\S)[^\n]*?\S\^\^)/g;
+const escapeHtml = (t) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+const notesToHtml = (text) => text.split(FORMAT_RE).map((part, i) => {
+  if (i % 2 === 0) return escapeHtml(part);
+  const inner = notesToHtml(part.slice(2, -2));
+  return part.startsWith("**") ? `<b>${inner}</b>` : `<span style="background-color: ${HIGHLIGHT_BG}">${inner}</span>`;
+}).join("");
+
+// Read the editor content back into the saved text format
+const editorToNotes = (root) => {
+  const lines = [[]];
+  const newLine = () => lines.push([]);
+  const walk = (node, bold, mark) => {
+    if (node.nodeType === 3) {
+      node.nodeValue.replace(/ /g, " ").split("\n").forEach((t, i) => {
+        if (i) newLine();
+        if (t) lines[lines.length - 1].push({ t, bold, mark });
+      });
+      return;
+    }
+    if (node.nodeName === "BR") {
+      // a <br> that only closes a block is a browser placeholder, not an extra line
+      const closesBlock = !node.nextSibling && ["DIV", "P"].includes(node.parentNode.nodeName);
+      if (!closesBlock) newLine();
+      return;
+    }
+    const block = node !== root && ["DIV", "P"].includes(node.nodeName);
+    if (block && node.previousSibling && node.previousSibling.nodeName !== "BR") newLine();
+    if (node !== root) {
+      const { fontWeight, backgroundColor } = node.style;
+      if (["B", "STRONG"].includes(node.nodeName) || fontWeight === "bold" || Number(fontWeight) >= 600) bold = true;
+      if (fontWeight === "normal" || fontWeight === "400") bold = false;
+      if (backgroundColor) mark = !["transparent", "rgba(0, 0, 0, 0)"].includes(backgroundColor);
+    }
+    node.childNodes.forEach(child => walk(child, bold, mark));
+    if (block && node.nextSibling && !["DIV", "P"].includes(node.nextSibling.nodeName)) newLine();
+  };
+  walk(root, false, false);
+
+  const wrap = (str, m) => str.replace(/^(\s*)([\s\S]*?)(\s*)$/, (_, l, mid, r) => mid ? l + m + mid + m + r : l + r);
+  const group = (parts, key, render) => {
+    let out = "";
+    for (let i = 0; i < parts.length;) {
+      let j = i;
+      while (j < parts.length && parts[j][key] === parts[i][key]) j++;
+      out += render(parts.slice(i, j), parts[i][key]);
+      i = j;
+    }
+    return out;
+  };
+  return lines.map(parts => group(parts, "mark", (run, isMark) => {
+    const inner = group(run, "bold", (r, isBold) => {
+      const str = r.map(p => p.t).join("");
+      return isBold ? wrap(str, "**") : str;
+    });
+    return isMark ? wrap(inner, "^^") : inner;
+  })).join("\n");
+};
+
 function NotesModal({ isOpen, onClose, problemName, notes, onSave }) {
   const [text, setText] = useState(notes);
+  const editorRef = useRef(null);
+  const draftRef = useRef(text);
+  draftRef.current = text;
   useEffect(() => { setText(notes); }, [notes]);
+
+  // Fill the editor once each time it opens (re-filling while typing would move the cursor)
+  const attachEditor = useRef((el) => {
+    editorRef.current = el;
+    if (el) el.innerHTML = notesToHtml(draftRef.current);
+  }).current;
+  const sync = () => { if (editorRef.current) setText(editorToNotes(editorRef.current)); };
+
+  const toggleBold = () => {
+    document.execCommand("styleWithCSS", false, false);
+    document.execCommand("bold");
+    sync();
+  };
+  const toggleHighlight = () => {
+    document.execCommand("styleWithCSS", false, true);
+    const current = document.queryCommandValue("backColor").replace(/\s/g, "");
+    const isOn = /^rgba?\(250,204,21/.test(current);
+    document.execCommand("hiliteColor", false, isOn ? "transparent" : HIGHLIGHT_BG);
+    // drop the blue selection so the new colour is visible straight away
+    const sel = window.getSelection();
+    if (!sel.isCollapsed) sel.collapseToEnd();
+    sync();
+  };
+  const insert = (command, value) => { document.execCommand(command, false, value); sync(); };
+  const toolBtn = { padding: "7px 14px", borderRadius: 8, fontSize: 12, cursor: "pointer", border: "1px solid #30363D", background: "#161B22", color: "#C9D1D9" };
   return (
     <AnimatePresence>
       {isOpen && (
@@ -2661,19 +2751,35 @@ function NotesModal({ isOpen, onClose, problemName, notes, onSave }) {
               <button onClick={onClose} style={{ background: "rgba(255,255,255,0.06)", border: "1px solid #30363D", borderRadius: 8, color: "#8B949E", cursor: "pointer", padding: "4px 10px", fontSize: 13, lineHeight: 1.5 }}>✕</button>
             </div>
             <div style={{ padding: 20, flex: 1, overflowY: "auto", display: "flex", flexDirection: "column", gap: 14 }}>
-              <textarea
-                value={text}
-                onChange={e => setText(e.target.value)}
-                placeholder="Write your approach, key insights, edge cases, pseudocode, or anything you want to remember..."
-                rows={18}
+              <div style={{ display: "flex", gap: 8 }}>
+                <button onMouseDown={e => e.preventDefault()} onClick={toggleBold} style={{ ...toolBtn, fontWeight: 800 }}>B Bold</button>
+                <button onMouseDown={e => e.preventDefault()} onClick={toggleHighlight} style={{ ...toolBtn, fontWeight: 700 }}>🖍 Highlight</button>
+              </div>
+              <style>{`
+                .notes-editor [style*="background-color: rgb(250, 204, 21)"],
+                .notes-editor [style*="background-color: rgb(250, 204, 21)"] * { color: #111827; }
+              `}</style>
+              <div
+                className="notes-editor"
+                ref={attachEditor}
+                contentEditable
+                suppressContentEditableWarning
+                role="textbox"
+                aria-multiline="true"
+                aria-label="Notes"
+                onInput={sync}
+                onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); insert("insertLineBreak"); } }}
+                onPaste={e => { e.preventDefault(); insert("insertText", e.clipboardData.getData("text/plain").replace(/\r/g, "")); }}
+                onDrop={e => e.preventDefault()}
                 style={{
                   width: "100%", background: "#161B22", border: "1px solid #30363D", borderRadius: 12,
-                  color: "#C9D1D9", fontSize: 14, padding: 16, outline: "none", resize: "vertical",
-                  fontFamily: "inherit", lineHeight: 1.6, minHeight: 320,
+                  color: "#C9D1D9", fontSize: 14, padding: 16, outline: "none", overflowY: "auto",
+                  lineHeight: 1.6, minHeight: 320, maxHeight: "50vh", flexShrink: 0,
+                  whiteSpace: "pre-wrap", wordBreak: "break-word",
                 }}
               />
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-                <span style={{ fontSize: 12, color: "#484F58", fontFamily: "monospace" }}>{text.length} chars</span>
+                <span style={{ fontSize: 12, color: "#484F58", fontFamily: "monospace" }}>{text.replace(/\*\*|\^\^/g, "").length} chars</span>
                 <div style={{ display: "flex", gap: 8 }}>
                   <button onClick={onClose} style={{ padding: "10px 20px", borderRadius: 10, fontSize: 13, fontWeight: 700, cursor: "pointer", border: "1px solid #21262D", background: "#161B22", color: "#8B949E" }}>Cancel</button>
                   <button onClick={() => { onSave(text); onClose(); }}
