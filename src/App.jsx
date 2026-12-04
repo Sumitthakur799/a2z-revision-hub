@@ -756,7 +756,16 @@ const loadProfile = () => {
 };
 const saveProfile = (d) => { try { localStorage.setItem(PROFILE_LS, JSON.stringify(d)); } catch {} };
 
-const todayKey = () => new Date().toISOString().slice(0, 10);
+// Local calendar date (toISOString() gives the UTC date, which is wrong before 5:30 AM in India)
+const toKey = (d) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const todayKey = () => toKey(new Date());
+
+// Streak restores
+const RESTORE_LS = "dsa_restores_v1";
+const RESTORES_PER_MONTH = 2;
+const loadRestores = () => { try { const r = JSON.parse(localStorage.getItem(RESTORE_LS)); return Array.isArray(r) ? r : []; } catch { return []; } };
+const saveRestores = (d) => { try { localStorage.setItem(RESTORE_LS, JSON.stringify(d)); } catch {} };
 
 const bumpActivity = (activity, dateKey = todayKey(), by = 1) => {
   const next = { ...activity, [dateKey]: (activity[dateKey] || 0) + by };
@@ -782,7 +791,7 @@ const buildHeatmap = (activity) => {
       const dt = new Date(start);
       dt.setDate(start.getDate() + w * 7 + d);
       const isFuture = dt > today;
-      const dateStr = dt.toISOString().slice(0, 10);
+      const dateStr = toKey(dt);
       const count = isFuture ? 0 : (activity[dateStr] || 0);
       week.push({ date: dateStr, count, isFuture });
     }
@@ -821,7 +830,7 @@ const buildRevisionHistory = (solvedDate) => REVISION_OFFSETS.map((days, i) => (
 
 const daysAgo = (dateStr) => {
   if (!dateStr) return null;
-  return Math.floor((Date.now() - new Date(dateStr)) / 86400000);
+  return Math.round((new Date(todayKey()) - new Date(dateStr)) / 86400000);
 };
 const daysAgoLabel = (dateStr) => {
   const diff = daysAgo(dateStr);
@@ -879,20 +888,39 @@ const isValidUrl = (url) => typeof url === "string" && /^https?:\/\//.test(url.t
 // ════════════════════════════════════════════════════════════════════════════
 // STREAK + RECORDS
 // ════════════════════════════════════════════════════════════════════════════
-const computeStreak = (activity) => {
-  const hasToday = (activity[todayKey()] || 0) > 0;
-  let cursor = new Date();
-  if (!hasToday) cursor.setDate(cursor.getDate() - 1);
+// A restored day keeps the streak alive but does not add to it
+const computeStreak = (activity, restores = []) => {
+  const restored = new Set(restores.map(r => r.date));
+  const cursor = new Date();
+  if (!((activity[toKey(cursor)] || 0) > 0)) cursor.setDate(cursor.getDate() - 1);
   let streak = 0;
   while (true) {
-    const key = cursor.toISOString().slice(0, 10);
-    if ((activity[key] || 0) > 0) { streak++; cursor.setDate(cursor.getDate() - 1); }
-    else break;
+    const key = toKey(cursor);
+    if ((activity[key] || 0) > 0) streak++;
+    else if (!restored.has(key)) break;
+    cursor.setDate(cursor.getDate() - 1);
   }
   return streak;
 };
 
-const computePersonalRecords = (activity) => {
+// Only the unbroken gap right before today can be restored
+const getRestoreInfo = (activity, restores) => {
+  const month = todayKey().slice(0, 7);
+  const left = Math.max(0, RESTORES_PER_MONTH - restores.filter(r => r.usedOn?.startsWith(month)).length);
+  const covered = (key) => (activity[key] || 0) > 0 || restores.some(r => r.date === key);
+  const cursor = new Date();
+  cursor.setDate(cursor.getDate() - 1);
+  const missed = [];
+  while (!covered(toKey(cursor)) && missed.length <= RESTORES_PER_MONTH) {
+    missed.push(toKey(cursor));
+    cursor.setDate(cursor.getDate() - 1);
+  }
+  const canRestore = missed.length > 0 && missed.length <= left && covered(toKey(cursor));
+  return { left, missed, canRestore };
+};
+
+const computePersonalRecords = (activity, restores = []) => {
+  const restored = new Set(restores.map(r => r.date));
   const entries = Object.entries(activity).filter(([, count]) => count > 0);
   let bestDay = null, bestCount = 0;
   entries.forEach(([date, count]) => { if (count > bestCount) { bestCount = count; bestDay = date; } });
@@ -900,8 +928,9 @@ const computePersonalRecords = (activity) => {
   let longestStreak = 0, currentRun = 0, prevDate = null;
   activeDates.forEach(date => {
     if (prevDate) {
-      const diffDays = Math.round((new Date(date) - new Date(prevDate)) / 86400000);
-      currentRun = diffDays === 1 ? currentRun + 1 : 1;
+      let next = planNextDay(prevDate);
+      while (restored.has(next)) next = planNextDay(next);
+      currentRun = next === date ? currentRun + 1 : 1;
     } else { currentRun = 1; }
     if (currentRun > longestStreak) longestStreak = currentRun;
     prevDate = date;
@@ -913,12 +942,12 @@ const computeSummary = (progress, activity, days) => {
   const today = new Date();
   const cutoff = new Date(today);
   cutoff.setDate(cutoff.getDate() - (days - 1));
-  const cutoffKey = cutoff.toISOString().slice(0, 10);
+  const cutoffKey = toKey(cutoff);
   let totalActivity = 0;
   for (let i = 0; i < days; i++) {
     const d = new Date(today);
     d.setDate(d.getDate() - i);
-    totalActivity += activity[d.toISOString().slice(0, 10)] || 0;
+    totalActivity += activity[toKey(d)] || 0;
   }
   const solvedInWindow = [];
   const revisedInWindow = [];
@@ -943,8 +972,8 @@ const computeSummary = (progress, activity, days) => {
   return { days, totalActivity, solvedCount: solvedInWindow.length, revisedCount: revisedInWindow.length, byDifficulty, focusTopic, focusCount, dailyAvg: Math.round((totalActivity / days) * 10) / 10 };
 };
 
-const exportProgress = (progress, activity) => {
-  const payload = { exportedAt: new Date().toISOString(), version: 1, progress, activity };
+const exportProgress = (progress, activity, restores) => {
+  const payload = { exportedAt: new Date().toISOString(), version: 1, progress, activity, restores };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -1234,7 +1263,7 @@ function SocialCard({ platform, username, url, editing, onChangeUsername }) {
 // ════════════════════════════════════════════════════════════════════════════
 // PROFILE MODAL
 // ════════════════════════════════════════════════════════════════════════════
-function ProfileModal({ isOpen, onClose, progress, activity, profile, onSaveProfile }) {
+function ProfileModal({ isOpen, onClose, progress, activity, restores, profile, onSaveProfile }) {
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState(profile);
 
@@ -1242,8 +1271,8 @@ function ProfileModal({ isOpen, onClose, progress, activity, profile, onSaveProf
 
   const solved = ALL_PROBLEMS.filter(p => ["Solved", "Revised"].includes(progress[p.id]?.status)).length;
   const totalRevisions = Object.values(progress).reduce((acc, pr) => acc + (pr.revisionHistory || []).filter(r => r.done).length, 0);
-  const streak = computeStreak(activity);
-  const records = computePersonalRecords(activity);
+  const streak = computeStreak(activity, restores);
+  const records = computePersonalRecords(activity, restores);
   const milestone = getMilestoneData(solved);
   const total = ALL_PROBLEMS.length;
 
@@ -1578,8 +1607,8 @@ function DangerZoneCard({ progress, onSelectProblem }) {
 // ════════════════════════════════════════════════════════════════════════════
 // PERSONAL RECORDS CARD
 // ════════════════════════════════════════════════════════════════════════════
-function PersonalRecordsCard({ activity }) {
-  const records = useMemo(() => computePersonalRecords(activity), [activity]);
+function PersonalRecordsCard({ activity, restores }) {
+  const records = useMemo(() => computePersonalRecords(activity, restores), [activity, restores]);
   const formatDate = (dateStr) => {
     if (!dateStr) return "—";
     return new Date(dateStr).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
@@ -1738,9 +1767,33 @@ function GithubHeatmap({ activity, plan }) {
 }
 
 // ════════════════════════════════════════════════════════════════════════════
+// STREAK RESTORE CARD
+// ════════════════════════════════════════════════════════════════════════════
+function StreakRestoreCard({ activity, restores, onRestore }) {
+  const { left, missed, canRestore } = getRestoreInfo(activity, restores);
+  return (
+    <Card>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+        <div>
+          <SectionTitle>🛟 Streak Restore</SectionTitle>
+          <div style={{ fontSize: 13, color: "#C9D1D9" }}>
+            {left} of {RESTORES_PER_MONTH} left this month
+            {canRestore && ` · missed ${missed.join(", ")}`}
+          </div>
+        </div>
+        <button disabled={!canRestore} onClick={onRestore}
+          style={{ padding: "9px 16px", borderRadius: 8, fontSize: 12, fontWeight: 700, border: "1px solid #F59E0B40", background: "rgba(245,158,11,.12)", color: "#F59E0B", cursor: canRestore ? "pointer" : "default", opacity: canRestore ? 1 : 0.4 }}>
+          Restore Streak
+        </button>
+      </div>
+    </Card>
+  );
+}
+
+// ════════════════════════════════════════════════════════════════════════════
 // DASHBOARD
 // ════════════════════════════════════════════════════════════════════════════
-function Dashboard({ progress, activity, settings, onSetDailyGoal, onNavigate, onImport, onSelectProblem, onQuickPractice }) {
+function Dashboard({ progress, activity, restores, onRestore, settings, onSetDailyGoal, onNavigate, onImport, onSelectProblem, onQuickPractice }) {
   const solved = ALL_PROBLEMS.filter(p => ["Solved", "Revised"].includes(progress[p.id]?.status)).length;
   const total = ALL_PROBLEMS.length;
   const pct = total > 0 ? Math.round((solved / total) * 100) : 0;
@@ -1755,7 +1808,7 @@ function Dashboard({ progress, activity, settings, onSetDailyGoal, onNavigate, o
   const revisedToday = Object.values(progress).filter(v => (v.revisionHistory || []).some(r => r.done && r.doneDate === today)).length;
   const plan = computePlan(progress);
   const GOAL = plan.active ? plan.todayTarget : settings.dailyGoal;
-  const streak = computeStreak(activity);
+  const streak = computeStreak(activity, restores);
 
   const solvedCount = useCountUp(solved, 1000, true);
   const todayCount = useCountUp(solvedToday, 800, true);
@@ -1767,7 +1820,8 @@ function Dashboard({ progress, activity, settings, onSetDailyGoal, onNavigate, o
   return (
     <motion.div variants={staggerContainer} initial="hidden" animate="show" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       <PlanDashboardCard plan={plan} onNavigate={onNavigate} />
-      <PersonalRecordsCard activity={activity} />
+      <PersonalRecordsCard activity={activity} restores={restores} />
+      <StreakRestoreCard activity={activity} restores={restores} onRestore={onRestore} />
 
       {/* ── Two-column layout ── */}
       <div className="two-col" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
@@ -1894,7 +1948,7 @@ function Dashboard({ progress, activity, settings, onSetDailyGoal, onNavigate, o
       {/* Heatmap */}
       <Card>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
-          <SectionTitle>Activity — Last 12 Months</SectionTitle>
+          <SectionTitle>Activity — Last 6 Months</SectionTitle>
         </div>
         <GithubHeatmap activity={activity} plan={plan} />
       </Card>
@@ -1904,7 +1958,7 @@ function Dashboard({ progress, activity, settings, onSetDailyGoal, onNavigate, o
         <SectionTitle>Local Backup</SectionTitle>
         <p style={{ fontSize: 12, color: "#8B949E", marginBottom: 12 }}>Export your progress as JSON, or restore from a previous backup.</p>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <button onClick={() => exportProgress(progress, activity)} style={{ padding: "9px 16px", borderRadius: 8, fontSize: 12, fontWeight: 700, cursor: "pointer", border: "1px solid #A78BFA40", background: "rgba(167,139,250,.12)", color: "#A78BFA" }}>⬇ Export Progress</button>
+          <button onClick={() => exportProgress(progress, activity, restores)} style={{ padding: "9px 16px", borderRadius: 8, fontSize: 12, fontWeight: 700, cursor: "pointer", border: "1px solid #A78BFA40", background: "rgba(167,139,250,.12)", color: "#A78BFA" }}>⬇ Export Progress</button>
           <label style={{ padding: "9px 16px", borderRadius: 8, fontSize: 12, fontWeight: 700, cursor: "pointer", border: "1px solid #21262D", background: "#161B22", color: "#8B949E" }}>
             ⬆ Import Progress
             <input type="file" accept="application/json" style={{ display: "none" }} onChange={e => { const f = e.target.files?.[0]; if (f) onImport(f); e.target.value = ""; }} />
@@ -2923,7 +2977,7 @@ function savePlanner(data) { try { localStorage.setItem(PLANNER_KEY, JSON.string
 function formatDate(iso) { const d = new Date(iso); return d.toLocaleDateString("en-US", { day: "numeric", month: "long" }); }
 
 function DailyPlanner() {
-  const todayISO = new Date().toISOString().slice(0, 10);
+  const todayISO = todayKey();
   const [data, setData] = useState(() => {
     const saved = loadPlanner();
     const carryForward = [], completedOld = [];
@@ -3333,11 +3387,37 @@ const NAV = [
 // ════════════════════════════════════════════════════════════════════════════
 // ROOT APP
 // ════════════════════════════════════════════════════════════════════════════
+// ════════════════════════════════════════════════════════════════════════════
+// BACKUP SEED (4 Dec 2026): loads once, merges, never deletes newer data
+// ════════════════════════════════════════════════════════════════════════════
+const BACKUP_SEED_LS = "dsa_backup_seed_2026_12_04";
+const BACKUP_SEED = {"progress":{"31":{"notes":"First, find the size of the array"},"38":{"status":"Solved","timesSolved":1,"mistakeTags":[],"notes":"optimal approach by comparing the arr[i] == largest.","lastSolved":"2026-11-19","revisionHistory":[{"stage":1,"dueDate":"2026-11-22","done":true,"doneDate":"2026-11-23"},{"stage":2,"dueDate":"2026-11-29","done":true,"doneDate":"2026-11-29"},{"stage":3,"dueDate":"2026-12-19","done":false}],"lastRevised":"2026-11-29"},"39":{"status":"Solved","timesSolved":1,"mistakeTags":[],"notes":"","lastSolved":"2026-11-21","revisionHistory":[{"stage":1,"dueDate":"2026-11-24","done":true,"doneDate":"2026-11-26"},{"stage":2,"dueDate":"2026-12-01","done":true,"doneDate":"2026-11-29"},{"stage":3,"dueDate":"2026-12-21","done":false}],"lastRevised":"2026-11-29"},"40":{"notes":"only optimal solution is fine . no need of brute and better just traverse the loop and check if greathe then or not","status":"Solved","timesSolved":1,"mistakeTags":[],"lastSolved":"2026-11-22","revisionHistory":[{"stage":1,"dueDate":"2026-11-25","done":true,"doneDate":"2026-11-26"},{"stage":2,"dueDate":"2026-12-02","done":true,"doneDate":"2026-11-29"},{"stage":3,"dueDate":"2026-12-22","done":false}],"lastRevised":"2026-11-29"},"41":{"notes":"error in return value type","status":"Solved","timesSolved":1,"mistakeTags":[],"lastSolved":"2026-11-23","revisionHistory":[{"stage":1,"dueDate":"2026-11-26","done":false},{"stage":2,"dueDate":"2026-12-03","done":false},{"stage":3,"dueDate":"2026-12-23","done":false}]},"42":{"notes":"store arr[0] in a temp variable and traverse the array and use arr[i-1] = arr[i],\nafter traversing arr[n-1] = temp.","status":"Solved","timesSolved":0,"mistakeTags":[],"lastSolved":"2026-11-23","revisionHistory":[{"stage":1,"dueDate":"2026-11-26","done":true,"doneDate":"2026-11-26"},{"stage":2,"dueDate":"2026-12-03","done":true,"doneDate":"2026-11-29"},{"stage":3,"dueDate":"2026-12-23","done":false}],"lastRevised":"2026-11-29"},"43":{"notes":"FOR BRUTE FORCE (LEFT ROTATION):\n1. First, store the first d elements of the array in a temporary vector (temp).\n2. Then, shift the remaining elements towards the left by d positions (arr[i-d] = arr[i]).\n3. After shifting, copy the elements stored in temp to the last d positions of the original array.\n4. Finally, print the rotated array.","status":"Solved","timesSolved":2,"mistakeTags":[],"lastSolved":"2026-11-26","revisionHistory":[{"stage":1,"dueDate":"2026-11-29","done":true,"doneDate":"2026-12-01"},{"stage":2,"dueDate":"2026-12-06","done":false},{"stage":3,"dueDate":"2026-12-26","done":false}],"lastRevised":"2026-12-01"},"44":{"notes":"FOR BRUTE FORCE: first store the non-zero element in the temp variable, then copy the non-zero to the original array (arr=temp), then add zero in the last, then print the array\n\nFOR OPTIMAL: initialize j = -1, then loop from 1 to n, then check if arr == 0. If 0, then do j = i and break the loop again. If j != -1, loop from j + 1 to n, then check if arr != 0, then swap and print the result","status":"Solved","timesSolved":0,"mistakeTags":[],"lastSolved":"2026-11-27","revisionHistory":[{"stage":1,"dueDate":"2026-11-30","done":false},{"stage":2,"dueDate":"2026-12-07","done":false},{"stage":3,"dueDate":"2026-12-27","done":false}]},"45":{"notes":"traverse the loop on the array, then compare arr == num; if found, return true, else false","status":"Solved","timesSolved":1,"mistakeTags":[],"lastSolved":"2026-11-23","revisionHistory":[{"stage":1,"dueDate":"2026-11-26","done":true,"doneDate":"2026-11-26"},{"stage":2,"dueDate":"2026-12-03","done":false},{"stage":3,"dueDate":"2026-12-23","done":false}],"lastRevised":"2026-11-26"},"46":{"notes":"FOR UNION (BRUTE FORCE): Create an empty set and insert both arrays in the set, then create an empty vector, and then insert all elements of the set in the vector. \n\nFOR INTERSECTION (BRUTE FORCE): Create an empty array for ans and one for the visited array of size arr2, then run two nested loop and compare arr1[i]==arr2[j]  and visited arr = 0, then add it into ans and mark visited arr = 1 and break, then print the ans","status":"Solved","timesSolved":0,"mistakeTags":[],"lastSolved":"2026-11-27","revisionHistory":[{"stage":1,"dueDate":"2026-11-30","done":false},{"stage":2,"dueDate":"2026-12-07","done":false},{"stage":3,"dueDate":"2026-12-27","done":false}]},"47":{"notes":"BRUTE FORCE: inner loop from 1 to n and initialize flag = 0 and outer loop from 0 to n-1, then compare arr[j] = i, then put flag = 1 and break the loop. After ending the outer loop, check if (flag == 0) return i\n\nBETTER SOLUTION: Initialize size = size()+1, then create a hash array of size n+1, 0, then loop from 0 to n-1, do hash[arr]=1, then loop from 1 to n, check if hash==0. return i at the end return -1 \n\nOPTIMAL: use the sum formula, then the for loop from arr, then sum-int_sum","status":"Solved","timesSolved":0,"mistakeTags":[],"lastSolved":"2026-11-27","revisionHistory":[{"stage":1,"dueDate":"2026-11-30","done":true,"doneDate":"2026-11-30"},{"stage":2,"dueDate":"2026-12-07","done":false},{"stage":3,"dueDate":"2026-12-27","done":false}],"lastRevised":"2026-11-30"},"48":{"notes":"Initialize count = 0 and maxi = 0. Traverse the array and check if arr[i] == 1. Count++ and maxi = max(count, maxi), and else count = 0, then return the maxi","status":"Solved","timesSolved":0,"mistakeTags":[],"lastSolved":"2026-11-28","revisionHistory":[{"stage":1,"dueDate":"2026-12-01","done":false},{"stage":2,"dueDate":"2026-12-08","done":false},{"stage":3,"dueDate":"2026-12-28","done":false}]},"49":{"notes":"BETTER SOL: first find the maximum in an array, then create a hash of max+1 with 0 elements and traverse the loop and mark in the hash, then if hash[arr]==1, return arr[i]\n\nOPTIMAL = use xor ","status":"Solved","timesSolved":1,"mistakeTags":[],"lastSolved":"2026-11-28","revisionHistory":[{"stage":1,"dueDate":"2026-12-01","done":false},{"stage":2,"dueDate":"2026-12-08","done":false},{"stage":3,"dueDate":"2026-12-28","done":false}]},"50":{"notes":"BRUTE FORCE APPROACH:\n\nInitialize:\narr = given array.\nk = required sum.\nlength = 0 // stores maximum subarray length.\nn = arr.size() // stores size of array.\nMain Processing:\nFor each starting index i from 0 to n-1:\na. sum = 0 // stores sum of current subarray.\nb. For each ending index j from i to n-1:\ni. Add arr[j] to sum.\nii. If (sum == k):\nCalculate current length as (j - i) + 1.\nUpdate length = max(length, current length).\niii. Continue checking the remaining elements.\n\nhttps://www.underratedcoder.com/compiler/wupp44j3t\n\n\n\n\n\n\n\nBETTER APPROACH =\n1. Initialize:\n- prefixSum = 0\n- maxLen = 0\n- map = {}  // stores {prefix_sum: first_occurrence_index}\n\n2. For each element arr[i] from i = 0 to n-1:\na. prefixSum += arr[i]\n   \nb. If prefixSum == k:\nmaxLen = i + 1   // subarray from 0 to i has sum k\n   \nc. If (prefixSum - k) exists in the map:\nsubarrayLen = i - map[prefix Sum [k]\nmaxLen = max(maxLen, subarrayLen)\n   \nd. If prefixSum is NOT in the map:\nmap[prefixSum] = i // store FIRST occurrence only","status":"Solved","timesSolved":0,"mistakeTags":[],"lastSolved":"2026-11-29","revisionHistory":[{"stage":1,"dueDate":"2026-12-02","done":false},{"stage":2,"dueDate":"2026-12-09","done":false},{"stage":3,"dueDate":"2026-12-29","done":false}]},"51":{"notes":"BRUTE FORCE APPROACH:\n\nInitialize:\narr = given array.\nk = required sum.\nlength = 0 // stores maximum subarray length.\nn = arr.size() // stores size of array.\nMain Processing:\nFor each starting index i from 0 to n-1:\na. sum = 0 // stores sum of current subarray.\nb. For each ending index j from i to n-1:\ni. Add arr[j] to sum.\nii. If (sum == k):\nCalculate current length as (j - i) + 1.\nUpdate length = max(length, current length).\niii. Continue checking the remaining elements.\n\nhttps://www.underratedcoder.com/compiler/wupp44j3t\n\n\n\n\n\n\n\nOPTIMAL APPROACH =\n1. Initialize:\n- prefixSum = 0\n- maxLen = 0\n- map = {}  // stores {prefix_sum: first_occurrence_index}\n\n2. For each element arr[i] from i = 0 to n-1:\na. prefixSum += arr[i]\n   \nb. If prefixSum == k:\nmaxLen = i + 1   // subarray from 0 to i has sum k\n   \nc. If (prefixSum - k) exists in the map:\nsubarrayLen = i - map[prefix Sum [k]\nmaxLen = max(maxLen, subarrayLen)\n   \nd. If prefixSum is NOT in the map:\nmap[prefixSum] = i // store FIRST occurrence only","status":"Solved","timesSolved":0,"mistakeTags":[],"lastSolved":"2026-11-29","revisionHistory":[{"stage":1,"dueDate":"2026-12-02","done":false},{"stage":2,"dueDate":"2026-12-09","done":false},{"stage":3,"dueDate":"2026-12-29","done":false}]},"52":{"notes":"BRUTE FORCE APPROACH = initialize a function vector 2 sum, then inner loop run from 0 to n and outer loop run from i+1 to n and check if arr[i]+arr[j] == target, return {i,}}\nUse this code in the int main function: vector<int> ans = two_sum();\nif (!ans.empty())\ncout << ans[0] << \" \" << ans[1];\nelse\ncout << \"No solution found\";\n}\n","status":"Solved","timesSolved":0,"mistakeTags":[],"lastSolved":"2026-11-29","revisionHistory":[{"stage":1,"dueDate":"2026-12-02","done":false},{"stage":2,"dueDate":"2026-12-09","done":false},{"stage":3,"dueDate":"2026-12-29","done":false}]},"53":{"notes":"BRUTE FORCE APPROACH -> MERGE SORT ALGORITHM\n\nFOR BETTER APPROACH -> TRAVERSE A LOOP AND COUNT NO. OF 0, 1, 2 AND RUN 3 FOR LOOPS AND MODIFY ARR.\n\nFOR OPTIMAL APPROACH -> USE DUTCH NATIONAL FLAG ALGORITHM\n\nINITIALIZE LOW =0 , MID =0  AND HIGH = N-1;\nTHEN ARR[MID]==0 SWAP ARR LOW AND HIGH\n\nARR[MID]==1   MID++ AND LOW ++\n\nARR[HIGH] =2 SWAP ARR MID AND ARR HIGH THEN HIGH-- ","status":"Solved","timesSolved":0,"mistakeTags":[],"lastSolved":"2026-11-30","revisionHistory":[{"stage":1,"dueDate":"2026-12-03","done":false},{"stage":2,"dueDate":"2026-12-10","done":false},{"stage":3,"dueDate":"2026-12-30","done":false}]},"54":{"notes":"FOR BRUTE FORCE APPROACH :  USE NESTED FOR LOOP AND INITIALISE CNT =0 AND CHECK IF ARR[I]==ARR[J] THEN CNT++ AND END FIRST FOR LOOP THEN CHECK IF CNT>N/2 RETURN ARR[I] ANF END SECOND LOOP.\n\nFOR BETTER APPROACH :  USE MAP  AND TRAVERSE A LOOP AND DO MAP++;\nTHEN USE AUTO ITERATOR AND AND CHECK IT.SECOND >N/2 THEN RETURN IT.SECOND.\n\nFOR OPTIMAL APPROACH :  INITIALIZE CNT =0 AND ELEMENT THEN TRAVERSE A LOOP AND CHECK IF CNT==0 DO CNT++ AND ELEMENT =ARR[I]\nELSE IF (ELEMENT == ARR[I] DO CNT++\nELSE DO CNT--\n\nINITIALIZE CNT1 =0 AND TRAVERSE A FOR LOOP AND CHECK IF ARR[I]==ELEMENT CNT1++\n\nAND IF(CNT>N/2) RETURN ELEMENT.\n\n\n\n\n","status":"Solved","timesSolved":0,"mistakeTags":[],"lastSolved":"2026-11-30","revisionHistory":[{"stage":1,"dueDate":"2026-12-03","done":false},{"stage":2,"dueDate":"2026-12-10","done":false},{"stage":3,"dueDate":"2026-12-30","done":false}]},"55":{"notes":"FOR BETTER SOLUTION: SAME AS GENERATING THE SUBARRAYS, USE TWO NESTED LOOPS AND STORE THE SUM, THEN CHECK THE MAXIMUM, THEN RETURN THE SUM.\n\n\nOPTIMAL APPROACH: INITIALISE SUM AND MAXIMUM AND TRAVERSE A FOR LOOP AND STORE SUM+=ARR[I] THEN CHECK IF SUM > MAXIMUM STORE SUM IN MAXIMUM AND CHECK SUM < 0, THEN SUM = 0\n\nRETURN MAXIMUM;","status":"Solved","timesSolved":0,"mistakeTags":[],"lastSolved":"2026-12-01","revisionHistory":[{"stage":1,"dueDate":"2026-12-04","done":false},{"stage":2,"dueDate":"2026-12-11","done":false},{"stage":3,"dueDate":"2026-12-31","done":false}]},"56":{"notes":"FOR BETTER SOLUTUION:   SAME AS GENERATE THE SUBARRAYS USE TWO NESTED LOOP AND STORE SUM THEN CHECK MAXIMUM THEN RETURN SUM.\n\n","status":"Solved","timesSolved":0,"mistakeTags":[],"lastSolved":"2026-12-01","revisionHistory":[{"stage":1,"dueDate":"2026-12-04","done":false},{"stage":2,"dueDate":"2026-12-11","done":false},{"stage":3,"dueDate":"2026-12-31","done":false}]},"57":{"notes":"OPTIMAL SOLUTION: INITIALISE PROFIT = 0 AND MINI = ARR[0]; THEN TRAVERSE A LOOP FROM 1 TO N AND CHECK COSR = ARR[I] - MINI  AND PROFIT = MAX OF PROFIT AND COST AND MINI= MIN OF MINI AND ARR[I]. ","status":"Solved","timesSolved":1,"mistakeTags":[],"lastSolved":"2026-12-02","revisionHistory":[{"stage":1,"dueDate":"2026-12-05","done":false},{"stage":2,"dueDate":"2026-12-12","done":false},{"stage":3,"dueDate":"2027-01-01","done":false}]},"58":{"status":"Solved","timesSolved":1,"mistakeTags":[],"notes":"","lastSolved":"2026-12-02","revisionHistory":[{"stage":1,"dueDate":"2026-12-05","done":false},{"stage":2,"dueDate":"2026-12-12","done":false},{"stage":3,"dueDate":"2027-01-01","done":false}]}},"activity":{"2026-11-19":1,"2026-11-21":1,"2026-11-22":1,"2026-11-23":4,"2026-11-26":5,"2026-11-27":3,"2026-11-28":2,"2026-11-29":7,"2026-11-30":3,"2026-12-01":3,"2026-12-02":2}};
+
+(() => {
+  try {
+    if (localStorage.getItem(BACKUP_SEED_LS)) return;
+    const progress = JSON.parse(localStorage.getItem(LS)) || {};
+    Object.entries(BACKUP_SEED.progress).forEach(([id, saved]) => {
+      const current = progress[id] || {};
+      // keep a newer status from this browser, otherwise take the backup
+      progress[id] = current.status && current.status !== "Not Started"
+        ? { ...saved, ...current, notes: current.notes || saved.notes || "" }
+        : { ...current, ...saved };
+    });
+    const activity = loadActivity();
+    Object.entries(BACKUP_SEED.activity).forEach(([date, n]) => { activity[date] = Math.max(activity[date] || 0, n); });
+    save(progress);
+    saveActivity(activity);
+    localStorage.setItem(BACKUP_SEED_LS, "1");
+  } catch {}
+})();
+
 export default function App() {
   const [page, setPage] = useState("dashboard");
   const [selected, setSelected] = useState(null);
   const [progress, setProgress] = useState(load);
   const [activity, setActivity] = useState(loadActivity);
+  const [restores, setRestores] = useState(loadRestores);
   const [practice, setPractice] = useState(loadPractice);
   const [settings, setSettings] = useState(loadSettings);
   const [profile, setProfile] = useState(loadProfile);
@@ -3346,6 +3426,7 @@ export default function App() {
 
   useEffect(() => { save(progress); }, [progress]);
   useEffect(() => { saveActivity(activity); }, [activity]);
+  useEffect(() => { saveRestores(restores); }, [restores]);
   useEffect(() => { savePractice(practice); }, [practice]);
   useEffect(() => { saveSettings(settings); }, [settings]);
   useEffect(() => { saveProfile(profile); }, [profile]);
@@ -3354,6 +3435,12 @@ export default function App() {
   const bumpActivityState = (dateKey, by = 1) => setActivity(a => bumpActivity(a, dateKey, by));
   const setDailyGoal = (n) => setSettings(s => ({ ...s, dailyGoal: Math.max(1, Math.min(50, n)) }));
   const navigate = (p) => { setPage(p); setSelected(null); setSidebarOpen(false); };
+
+  const restoreStreak = () => {
+    const { canRestore, missed } = getRestoreInfo(activity, restores);
+    if (!canRestore) return;
+    setRestores(r => [...r, ...missed.map(date => ({ date, usedOn: todayKey() }))]);
+  };
 
   const startQuickPractice = () => {
     const questions = generatePracticeSet(progress, { topic: "Any", difficulties: ["Any"], sources: [...STATUS_SOURCES], count: 5 });
@@ -3368,6 +3455,7 @@ export default function App() {
         const data = JSON.parse(e.target.result);
         if (data.progress) setProgress(data.progress);
         if (data.activity) setActivity(data.activity);
+        if (Array.isArray(data.restores)) setRestores(data.restores);
       } catch { alert("Invalid backup file."); }
     };
     reader.readAsText(file);
@@ -3489,6 +3577,7 @@ export default function App() {
         onClose={() => setProfileOpen(false)}
         progress={progress}
         activity={activity}
+        restores={restores}
         profile={profile}
         onSaveProfile={(p) => { setProfile(p); saveProfile(p); }}
       />
@@ -3546,7 +3635,7 @@ export default function App() {
         <main style={{ flex: 1, overflowY: "auto", padding: "16px" }}>
           {selected
             ? <ProblemDetail problem={selected} progress={progress} onBack={() => setSelected(null)} onUpdate={updateProgress} onActivity={bumpActivityState} />
-            : page === "dashboard" ? <Dashboard progress={progress} activity={activity} settings={settings} onSetDailyGoal={setDailyGoal} onNavigate={navigate} onImport={handleImport} onSelectProblem={p => setSelected(p)} onQuickPractice={startQuickPractice} />
+            : page === "dashboard" ? <Dashboard progress={progress} activity={activity} restores={restores} onRestore={restoreStreak} settings={settings} onSetDailyGoal={setDailyGoal} onNavigate={navigate} onImport={handleImport} onSelectProblem={p => setSelected(p)} onQuickPractice={startQuickPractice} />
               : page === "roadmap" ? <Roadmap progress={progress} onSelectProblem={p => setSelected(p)} />
                 : page === "problems" ? <ProblemList progress={progress} onSelect={p => setSelected(p)} />
                   : page === "practice" ? <PracticeMode progress={progress} practice={practice} setPractice={setPractice} onSelectProblem={p => setSelected(p)} />
