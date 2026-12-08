@@ -3240,7 +3240,7 @@ function DailyPlanner() {
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-// CHALLENGE PLAN  (2 problems on weekdays, 3 on weekends — missed ones carry over)
+// CHALLENGE PLAN  (2 problems on weekdays, 3 on weekends — missed ones add days at the end)
 // ════════════════════════════════════════════════════════════════════════════
 const PLAN_START = "2026-11-17";
 const PLAN_END = "2027-03-17";
@@ -3272,16 +3272,17 @@ const PLAN_DAYS = (() => {
 const PLAN_TOTAL = PLAN_DAYS.reduce((sum, d) => sum + d.target, 0);
 
 // Order in which the plan picks problems (subtopic ids or step ids).
-// Everything not listed follows in sheet order, and Sorting goes to the end.
+// BS, then Strings, then Array Hard. The rest follows in sheet order.
+// PLAN_BACKLOG_TOPICS are NOT part of the daily picks: they are listed separately.
 const PLAN_SEQUENCE = [
-  "3.1",   // Arrays Easy (any still unsolved)
-  "3.2",   // Arrays Medium
   "step4", // Binary Search
   "step5", // Strings
   "3.3",   // Arrays Hard
 ];
+const PLAN_BACKLOG_TOPICS = ["3.1", "3.2"]; // Arrays Easy + Medium (unsolved ones)
 const PLAN_ORDER = (() => {
   const rank = (p) => {
+    if (PLAN_BACKLOG_TOPICS.includes(p.subtopicId)) return PLAN_SEQUENCE.length + 2; // very last
     const i = PLAN_SEQUENCE.findIndex(key => key === p.subtopicId || key === p.stepId);
     if (i !== -1) return i;
     return p.stepId === "step2" ? PLAN_SEQUENCE.length + 1 : PLAN_SEQUENCE.length;
@@ -3303,34 +3304,47 @@ const computePlan = (progress, today = todayKey()) => {
   });
 
   const notStarted = today < PLAN_START;
-  const finished = today > PLAN_END;
-  const active = !notStarted && !finished;
 
   // Days before the reset date are forgiven, including today if today is before it
   const forgiven = today < PLAN_BACKLOG_RESET;
 
-  let solvedInPlan = 0, solvedSinceReset = 0, expectedSinceReset = 0;
-  const cells = PLAN_DAYS.map(d => {
-    const done = solvedByDate[d.date] || 0;
-    solvedInPlan += done;
-    if (d.date >= PLAN_BACKLOG_RESET && d.date < today) {
-      expectedSinceReset += d.target;
-      solvedSinceReset += done;
+  const cells = PLAN_DAYS.map(d => ({ ...d, done: solvedByDate[d.date] || 0 }));
+  const addDay = (date, target) => cells.push({ date, target, done: solvedByDate[date] || 0 });
+
+  // extra days that have already passed (only once we are beyond PLAN_END)
+  for (let d = planNextDay(PLAN_END); d < today; d = planNextDay(d)) addDay(d, planTargetFor(d));
+
+  let solvedSinceReset = 0, expectedSinceReset = 0;
+  cells.forEach(c => {
+    if (c.date >= PLAN_BACKLOG_RESET && c.date < today) {
+      solvedSinceReset += c.done;
+      if (c.date <= PLAN_END) expectedSinceReset += c.target;
     }
-    return { ...d, done };
   });
+
+  // MISSED PROBLEMS: they are not added to today, they add days at the end
+  const rawGap = solvedSinceReset - expectedSinceReset;   // >0 ahead, <0 behind
+  const backlog = Math.max(0, -rawGap);
+  const aheadBy = Math.max(0, rawGap);
+  const bonusToday = today <= PLAN_END ? Math.max(0, (solvedByDate[today] || 0) - planTargetFor(today)) : 0;
+  let left = Math.max(0, backlog - bonusToday);
+  for (let d = today > PLAN_END ? today : planNextDay(PLAN_END); left > 0; d = planNextDay(d)) {
+    addDay(d, Math.min(planTargetFor(d), left));
+    left -= planTargetFor(d);
+  }
+
+  const end = cells[cells.length - 1].date;
+  const finished = today > end;
+  const active = !notStarted && !finished;
+  const solvedInPlan = cells.reduce((sum, c) => sum + c.done, 0);
 
   const todayCell = cells.find(c => c.date === today) || null;
   const todayDone = todayCell ? todayCell.done : 0;
 
-  // CARRY-OVER: only days from the reset date onward count
-  const rawGap = solvedSinceReset - expectedSinceReset;   // >0 ahead, <0 behind
-  const backlog = Math.max(0, -rawGap);
-  const aheadBy = Math.max(0, rawGap);
   const baseTarget = todayCell ? todayCell.target : 0;
 
   // If today is before the reset date, today is treated as complete
-  const todayTarget = forgiven ? todayDone : baseTarget + backlog;
+  const todayTarget = forgiven ? todayDone : baseTarget;
   const remainingToday = active ? Math.max(0, todayTarget - todayDone) : 0;
 
   // state per day — the Dashboard heatmap uses this to outline plan days
@@ -3341,7 +3355,7 @@ const computePlan = (progress, today = todayKey()) => {
     else c.state = c.done >= c.target ? "met" : "missed";
   });
 
-  // next unsolved problems in plan order
+  // next unsolved problems in sheet order
   const suggestions = remainingToday > 0
     ? PLAN_ORDER.filter(p => !isDone(p.id)).slice(0, remainingToday)
     : [];
@@ -3351,12 +3365,15 @@ const computePlan = (progress, today = todayKey()) => {
     (progress[p.id]?.revisionHistory || []).some(r => !r.done && r.dueDate <= today)
   );
 
+  // unsolved Array Easy / Medium problems, shown as a separate backlog list
+  const backlogList = ALL_PROBLEMS.filter(p => PLAN_BACKLOG_TOPICS.includes(p.subtopicId) && !isDone(p.id));
+
   const daysLeft = cells.filter(c => c.date >= today).length;
 
   return {
     cells, todayCell, active, notStarted, finished,
     baseTarget, backlog, aheadBy, todayTarget, todayDone, remainingToday,
-    solvedInPlan, daysLeft, suggestions, revDue,
+    solvedInPlan, daysLeft, suggestions, revDue, end, backlogList,
   };
 };
 
@@ -3380,7 +3397,7 @@ function PlanDashboardCard({ plan, onNavigate }) {
           <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
             <span style={{ fontSize: 13, color: "#C9D1D9" }}>
               Today's target
-              {plan.backlog > 0 && <span style={{ color: "#F59E0B" }}> · includes {plan.backlog} carried over</span>}
+              {plan.backlog > 0 && <span style={{ color: "#F59E0B" }}> · {plan.backlog} missed, moved to extra days</span>}
             </span>
             <span style={{ fontSize: 13, fontFamily: "monospace", color: "#A78BFA" }}>{plan.todayDone} / {plan.todayTarget}</span>
           </div>
@@ -3419,7 +3436,7 @@ function ChallengePlan({ progress, onSelectProblem, onNavigate }) {
       <div>
         <h2 style={{ fontSize: 18, fontWeight: 700, color: "#E6EDF3", marginBottom: 4 }}>🎯 Challenge Plan</h2>
         <p style={{ fontSize: 13, color: "#8B949E" }}>
-          {planLabel(PLAN_START)} → {planLabel(PLAN_END)} · {PLAN_WEEKDAY_TARGET}/day on weekdays, {PLAN_WEEKEND_TARGET}/day on weekends · {PLAN_TOTAL} problems total
+          {planLabel(PLAN_START)} → {planLabel(plan.end)} · {PLAN_WEEKDAY_TARGET}/day on weekdays, {PLAN_WEEKEND_TARGET}/day on weekends · {PLAN_TOTAL} problems total
         </p>
       </div>
 
@@ -3439,7 +3456,7 @@ function ChallengePlan({ progress, onSelectProblem, onNavigate }) {
 
             {plan.backlog > 0 && (
               <div style={{ marginTop: 12, background: "rgba(245,158,11,0.08)", border: "1px solid rgba(245,158,11,0.3)", borderRadius: 8, padding: "10px 12px", fontSize: 12, color: "#F59E0B" }}>
-                ⚠ {plan.backlog} problem{plan.backlog === 1 ? "" : "s"} carried over from earlier days — already added to today's target.
+                ⚠ {plan.backlog} problem{plan.backlog === 1 ? "" : "s"} missed earlier. Your plan now ends on {planLabel(plan.end)}.
               </div>
             )}
 
@@ -3459,11 +3476,31 @@ function ChallengePlan({ progress, onSelectProblem, onNavigate }) {
                 ))}
               </div>
             ) : (
-              <p style={{ fontSize: 13, color: "#3FB950", marginTop: 12, marginBottom: 0 }}>✓ Today's target is done. Anything extra is a bonus and reduces future carry-over!</p>
+              <p style={{ fontSize: 13, color: "#3FB950", marginTop: 12, marginBottom: 0 }}>✓ Today's target is done. Anything extra is a bonus and reduces your extra days!</p>
             )}
           </>
         )}
       </Card>
+
+      {/* Array backlog */}
+      {plan.backlogList.length > 0 && (
+        <Card>
+          <SectionTitle>📌 Array Backlog ({plan.backlogList.length})</SectionTitle>
+          <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 280, overflowY: "auto" }}>
+            {plan.backlogList.map(p => (
+              <div key={p.id} onClick={() => onSelectProblem(p)}
+                style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 12px", background: "#161B22", borderRadius: 8, border: "1px solid #21262D", cursor: "pointer", flexShrink: 0 }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontSize: 13, color: "#C9D1D9", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.name}</div>
+                  <div style={{ fontSize: 11, color: "#8B949E", marginTop: 2 }}>{p.subtopicTitle}</div>
+                </div>
+                <DiffBadge d={p.difficulty} />
+                <LinkPills p={p} />
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
 
       {/* Stats strip */}
       <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
