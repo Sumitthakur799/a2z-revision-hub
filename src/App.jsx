@@ -3271,12 +3271,22 @@ const PLAN_DAYS = (() => {
 })();
 const PLAN_TOTAL = PLAN_DAYS.reduce((sum, d) => sum + d.target, 0);
 
-// Where the plan starts picking problems from. Everything from this step onward
-// comes first (in sheet order); the earlier steps (e.g. Sorting) go to the end.
-const PLAN_FIRST_STEP = "step3"; // Step 3: Arrays
+// Order in which the plan picks problems (subtopic ids or step ids).
+// Everything not listed follows in sheet order, and Sorting goes to the end.
+const PLAN_SEQUENCE = [
+  "3.1",   // Arrays Easy (any still unsolved)
+  "3.2",   // Arrays Medium
+  "step4", // Binary Search
+  "step5", // Strings
+  "3.3",   // Arrays Hard
+];
 const PLAN_ORDER = (() => {
-  const i = ALL_PROBLEMS.findIndex(p => p.stepId === PLAN_FIRST_STEP);
-  return i <= 0 ? ALL_PROBLEMS : [...ALL_PROBLEMS.slice(i), ...ALL_PROBLEMS.slice(0, i)];
+  const rank = (p) => {
+    const i = PLAN_SEQUENCE.findIndex(key => key === p.subtopicId || key === p.stepId);
+    if (i !== -1) return i;
+    return p.stepId === "step2" ? PLAN_SEQUENCE.length + 1 : PLAN_SEQUENCE.length;
+  };
+  return [...ALL_PROBLEMS].sort((a, b) => rank(a) - rank(b));
 })();
 
 // One function that the Dashboard (card, heatmap, revisions), the topbar and the
@@ -3331,7 +3341,7 @@ const computePlan = (progress, today = todayKey()) => {
     else c.state = c.done >= c.target ? "met" : "missed";
   });
 
-  // next unsolved problems in sheet order
+  // next unsolved problems in plan order
   const suggestions = remainingToday > 0
     ? PLAN_ORDER.filter(p => !isDone(p.id)).slice(0, remainingToday)
     : [];
