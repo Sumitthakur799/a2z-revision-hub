@@ -79,7 +79,7 @@ const TOPIC_BINARY_SEARCH = {
     subtopics: [
       { id: "4.1", title: "BS on 1D Arrays", problems: [
         { id:200, name:"Binary Search to find X in sorted array",        difficulty:"Easy",   lc:"https://leetcode.com/problems/binary-search/", gfg:"https://bit.ly/3uOoxBR", yt:"https://youtu.be/MHf6awe89xw", patternTags:["Binary Search"] },
-        { id:201, name:"Implement Lower Bound",                          difficulty:"Easy",   lc:null, gfg:"https://bit.ly/3SBxvb8", yt:"https://youtu.be/asWf1wHosCM", patternTags:["Binary Search"] },
+        { id:201, name:"Implement Lower Bound",                          difficulty:"Easy",   lc:null, gfg:"https://www.geeksforgeeks.org/problems/implement-lower-bound/1", yt:"https://youtu.be/asWf1wHosCM", patternTags:["Binary Search"] },
         { id:202, name:"Implement Upper Bound",                          difficulty:"Easy",   lc:null, gfg:"https://www.geeksforgeeks.org/problems/implement-upper-bound/1", yt:"https://youtu.be/asWf1wHosCM", patternTags:["Binary Search"] },
         { id:203, name:"Search Insert Position",                         difficulty:"Easy",   lc:"https://leetcode.com/problems/search-insert-position/", gfg:"https://www.geeksforgeeks.org/problems/search-insert-position-of-k-in-a-sorted-array/1", yt:"https://youtu.be/F-Lu1qid6V8", patternTags:["Binary Search"] },
         { id:204, name:"Floor and Ceil in Sorted Array",                 difficulty:"Easy",   lc:null, gfg:"https://bit.ly/3rwApSc", yt:"https://youtu.be/dgM3X4kjvkY", patternTags:["Binary Search"] },
@@ -972,8 +972,8 @@ const computeSummary = (progress, activity, days) => {
   return { days, totalActivity, solvedCount: solvedInWindow.length, revisedCount: revisedInWindow.length, byDifficulty, focusTopic, focusCount, dailyAvg: Math.round((totalActivity / days) * 10) / 10 };
 };
 
-const exportProgress = (progress, activity, restores) => {
-  const payload = { exportedAt: new Date().toISOString(), version: 1, progress, activity, restores };
+const exportProgress = (progress, activity, restores, planSkips = []) => {
+  const payload = { exportedAt: new Date().toISOString(), version: 1, progress, activity, restores, planSkips };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -1706,13 +1706,14 @@ function GithubHeatmap({ activity, plan }) {
     ((plan && plan.cells) || []).forEach(c => { m[c.date] = c; });
     return m;
   }, [plan]);
-  // outline plan days: blue = target met, red = missed, purple = today
+  // outline plan days: blue = target met, red = missed, purple = today, amber = user-skipped
   const planBorder = (day) => {
     if (day.isFuture) return "none";
     const pc = planByDate[day.date];
     if (pc && pc.state === "met") return "2px solid #58A6FF";
     if (pc && pc.state === "missed") return "2px solid #F85149";
     if (pc && pc.state === "today") return "2px solid #A78BFA";
+    if (pc && pc.state === "user-skipped") return "2px solid #F59E0B";
     return "1px solid rgba(255,255,255,0.03)";
   };
   return (
@@ -1752,6 +1753,7 @@ function GithubHeatmap({ activity, plan }) {
           <span>🎯 Plan days:</span>
           <span><span style={{ color: "#58A6FF" }}>▢</span> target met</span>
           <span><span style={{ color: "#F85149" }}>▢</span> missed</span>
+          <span><span style={{ color: "#F59E0B" }}>▢</span> skipped</span>
           <span><span style={{ color: "#A78BFA" }}>▢</span> today</span>
         </div>
       )}
@@ -1759,7 +1761,11 @@ function GithubHeatmap({ activity, plan }) {
         <div style={{ position: "fixed", left: tip.x - 36, top: tip.y - 50, background: "#1C2128", border: "1px solid #30363D", borderRadius: 6, padding: "8px 12px", fontSize: 12, color: "#E6EDF3", pointerEvents: "none", zIndex: 999, boxShadow: "0 4px 16px rgba(0,0,0,.5)" }}>
           <div style={{ fontWeight: 600 }}>{tip.count} problem{tip.count !== 1 ? "s" : ""}</div>
           <div style={{ color: "#8B949E" }}>{tip.date}</div>
-          {planByDate[tip.date] && <div style={{ color: "#A78BFA", marginTop: 2 }}>🎯 Plan: {planByDate[tip.date].done}/{planByDate[tip.date].target}</div>}
+          {planByDate[tip.date] && (
+            <div style={{ color: planByDate[tip.date].state === "user-skipped" ? "#F59E0B" : "#A78BFA", marginTop: 2 }}>
+              {planByDate[tip.date].state === "user-skipped" ? "⏭ Skipped" : `🎯 Plan: ${planByDate[tip.date].done}/${planByDate[tip.date].target}`}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -1793,7 +1799,7 @@ function StreakRestoreCard({ activity, restores, onRestore }) {
 // ════════════════════════════════════════════════════════════════════════════
 // DASHBOARD
 // ════════════════════════════════════════════════════════════════════════════
-function Dashboard({ progress, activity, restores, onRestore, settings, onSetDailyGoal, onNavigate, onImport, onSelectProblem, onQuickPractice }) {
+function Dashboard({ progress, activity, restores, onRestore, settings, onSetDailyGoal, onNavigate, onImport, onSelectProblem, onQuickPractice, planSkips, onToggleSkipToday }) {
   const solved = ALL_PROBLEMS.filter(p => ["Solved", "Revised"].includes(progress[p.id]?.status)).length;
   const total = ALL_PROBLEMS.length;
   const pct = total > 0 ? Math.round((solved / total) * 100) : 0;
@@ -1806,7 +1812,7 @@ function Dashboard({ progress, activity, restores, onRestore, settings, onSetDai
   const today = todayKey();
   const solvedToday = Object.values(progress).filter(v => v.lastSolved === today).length;
   const revisedToday = Object.values(progress).filter(v => (v.revisionHistory || []).some(r => r.done && r.doneDate === today)).length;
-  const plan = computePlan(progress);
+  const plan = computePlan(progress, today, planSkips);
   const GOAL = plan.active ? plan.todayTarget : settings.dailyGoal;
   const streak = computeStreak(activity, restores);
 
@@ -1819,7 +1825,7 @@ function Dashboard({ progress, activity, restores, onRestore, settings, onSetDai
 
   return (
     <motion.div variants={staggerContainer} initial="hidden" animate="show" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-      <PlanDashboardCard plan={plan} onNavigate={onNavigate} />
+      <PlanDashboardCard plan={plan} onNavigate={onNavigate} onToggleSkipToday={onToggleSkipToday} />
       <PersonalRecordsCard activity={activity} restores={restores} />
       <StreakRestoreCard activity={activity} restores={restores} onRestore={onRestore} />
 
@@ -1857,7 +1863,7 @@ function Dashboard({ progress, activity, restores, onRestore, settings, onSetDai
                     <button onClick={() => onSetDailyGoal(GOAL + 1)} style={{ opacity: plan.active ? 0.3 : 1, pointerEvents: plan.active ? "none" : "auto", width: 20, height: 20, borderRadius: 5, border: "1px solid #21262D", background: "#161B22", color: "#8B949E", fontSize: 12, fontWeight: 700, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", padding: 0 }}>+</button>
                   </div>
                 </div>
-                <ProgressBar value={solvedToday} max={GOAL} color="#A78BFA" height={5} animate />
+                <ProgressBar value={solvedToday} max={Math.max(1, GOAL)} color="#A78BFA" height={5} animate />
               </div>
             </div>
           </div>
@@ -1958,7 +1964,7 @@ function Dashboard({ progress, activity, restores, onRestore, settings, onSetDai
         <SectionTitle>Local Backup</SectionTitle>
         <p style={{ fontSize: 12, color: "#8B949E", marginBottom: 12 }}>Export your progress as JSON, or restore from a previous backup.</p>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <button onClick={() => exportProgress(progress, activity, restores)} style={{ padding: "9px 16px", borderRadius: 8, fontSize: 12, fontWeight: 700, cursor: "pointer", border: "1px solid #A78BFA40", background: "rgba(167,139,250,.12)", color: "#A78BFA" }}>⬇ Export Progress</button>
+          <button onClick={() => exportProgress(progress, activity, restores, planSkips)} style={{ padding: "9px 16px", borderRadius: 8, fontSize: 12, fontWeight: 700, cursor: "pointer", border: "1px solid #A78BFA40", background: "rgba(167,139,250,.12)", color: "#A78BFA" }}>⬇ Export Progress</button>
           <label style={{ padding: "9px 16px", borderRadius: 8, fontSize: 12, fontWeight: 700, cursor: "pointer", border: "1px solid #21262D", background: "#161B22", color: "#8B949E" }}>
             ⬆ Import Progress
             <input type="file" accept="application/json" style={{ display: "none" }} onChange={e => { const f = e.target.files?.[0]; if (f) onImport(f); e.target.value = ""; }} />
@@ -2647,7 +2653,7 @@ const editorToNotes = (root) => {
   const newLine = () => lines.push([]);
   const walk = (node, bold, mark) => {
     if (node.nodeType === 3) {
-      node.nodeValue.replace(/ /g, " ").split("\n").forEach((t, i) => {
+      node.nodeValue.replace(/\u00a0/g, " ").split("\n").forEach((t, i) => {
         if (i) newLine();
         if (t) lines[lines.length - 1].push({ t, bold, mark });
       });
@@ -2868,9 +2874,6 @@ ${tc.explanation}`)}
   );
 }
 
-// ════════════════════════════════════════════════════════════════════════════
-// PROBLEM DETAIL
-// ════════════════════════════════════════════════════════════════════════════
 // ════════════════════════════════════════════════════════════════════════════
 // PROBLEM DETAIL
 // ════════════════════════════════════════════════════════════════════════════
@@ -3290,10 +3293,20 @@ const PLAN_ORDER = (() => {
   return [...ALL_PROBLEMS].sort((a, b) => rank(a) - rank(b));
 })();
 
+const PLAN_SKIP_LS = "dsa_plan_skips_v1";
+const loadPlanSkips = () => {
+  try {
+    const r = JSON.parse(localStorage.getItem(PLAN_SKIP_LS));
+    return Array.isArray(r) ? r : [];
+  } catch { return []; }
+};
+const savePlanSkips = (d) => { try { localStorage.setItem(PLAN_SKIP_LS, JSON.stringify(d)); } catch {} };
+
 // One function that the Dashboard (card, heatmap, revisions), the topbar and the
 // plan page all read from, so the numbers can never disagree with each other.
-const computePlan = (progress, today = todayKey()) => {
+const computePlan = (progress, today = todayKey(), skippedDays = []) => {
   const isDone = (id) => ["Solved", "Revised"].includes(progress[id]?.status);
+  const skippedSet = new Set(skippedDays);
 
   // problems solved per calendar date (uses the lastSolved date your tracker already saves)
   const solvedByDate = {};
@@ -3308,17 +3321,38 @@ const computePlan = (progress, today = todayKey()) => {
   // Days before the reset date are forgiven, including today if today is before it
   const forgiven = today < PLAN_BACKLOG_RESET;
 
-  const cells = PLAN_DAYS.map(d => ({ ...d, done: solvedByDate[d.date] || 0 }));
-  const addDay = (date, target) => cells.push({ date, target, done: solvedByDate[date] || 0 });
+  // Build base schedule starting at PLAN_START; each skipped day gets target 0
+  // and extends the plan by +1 day at the end.
+  const cells = [];
+  let plannedSum = 0;
+  let d = PLAN_START;
+  let guard = 0;
+  while (plannedSum < PLAN_TOTAL && guard < 1000) {
+    guard++;
+    if (skippedSet.has(d)) {
+      cells.push({ date: d, target: 0, done: solvedByDate[d] || 0, skipped: true });
+    } else {
+      const t = Math.min(planTargetFor(d), PLAN_TOTAL - plannedSum);
+      cells.push({ date: d, target: t, done: solvedByDate[d] || 0, skipped: false });
+      plannedSum += t;
+    }
+    d = planNextDay(d);
+  }
 
-  // extra days that have already passed (only once we are beyond PLAN_END)
-  for (let d = planNextDay(PLAN_END); d < today; d = planNextDay(d)) addDay(d, planTargetFor(d));
+  const baseEnd = cells[cells.length - 1].date;
+  const addDay = (date, target, skipped = false) =>
+    cells.push({ date, target, done: solvedByDate[date] || 0, skipped });
+
+  // extra days that have already passed (only once we are beyond baseEnd)
+  for (let cur = planNextDay(baseEnd); cur < today; cur = planNextDay(cur)) {
+    addDay(cur, skippedSet.has(cur) ? 0 : planTargetFor(cur), skippedSet.has(cur));
+  }
 
   let solvedSinceReset = 0, expectedSinceReset = 0;
   cells.forEach(c => {
     if (c.date >= PLAN_BACKLOG_RESET && c.date < today) {
       solvedSinceReset += c.done;
-      if (c.date <= PLAN_END) expectedSinceReset += c.target;
+      if (c.date <= baseEnd) expectedSinceReset += c.target;
     }
   });
 
@@ -3326,11 +3360,20 @@ const computePlan = (progress, today = todayKey()) => {
   const rawGap = solvedSinceReset - expectedSinceReset;   // >0 ahead, <0 behind
   const backlog = Math.max(0, -rawGap);
   const aheadBy = Math.max(0, rawGap);
-  const bonusToday = today <= PLAN_END ? Math.max(0, (solvedByDate[today] || 0) - planTargetFor(today)) : 0;
+  const todayBaseCell = cells.find(c => c.date === today);
+  const todayBaseTarget = todayBaseCell ? todayBaseCell.target : 0;
+  const bonusToday = today <= baseEnd ? Math.max(0, (solvedByDate[today] || 0) - todayBaseTarget) : 0;
   let left = Math.max(0, backlog - bonusToday);
-  for (let d = today > PLAN_END ? today : planNextDay(PLAN_END); left > 0; d = planNextDay(d)) {
-    addDay(d, Math.min(planTargetFor(d), left));
-    left -= planTargetFor(d);
+  for (let cur = today > baseEnd ? today : planNextDay(baseEnd); left > 0 && guard < 2000; cur = planNextDay(cur)) {
+    guard++;
+    if (cur === today && todayBaseCell) continue;
+    if (skippedSet.has(cur)) {
+      if (cur >= today) addDay(cur, 0, true);
+      continue;
+    }
+    const t = Math.min(planTargetFor(cur), left);
+    addDay(cur, t, false);
+    left -= t;
   }
 
   const end = cells[cells.length - 1].date;
@@ -3339,17 +3382,19 @@ const computePlan = (progress, today = todayKey()) => {
   const solvedInPlan = cells.reduce((sum, c) => sum + c.done, 0);
 
   const todayCell = cells.find(c => c.date === today) || null;
+  const todaySkipped = !!(todayCell && todayCell.skipped);
   const todayDone = todayCell ? todayCell.done : 0;
 
   const baseTarget = todayCell ? todayCell.target : 0;
 
-  // If today is before the reset date, today is treated as complete
-  const todayTarget = forgiven ? todayDone : baseTarget;
+  // If today is before the reset date or skipped, today is treated as complete
+  const todayTarget = (forgiven || todaySkipped) ? todayDone : baseTarget;
   const remainingToday = active ? Math.max(0, todayTarget - todayDone) : 0;
 
   // state per day — the Dashboard heatmap uses this to outline plan days
   cells.forEach(c => {
-    if (c.date > today) c.state = "future";
+    if (c.skipped) c.state = "user-skipped";
+    else if (c.date > today) c.state = "future";
     else if (c.date === today) c.state = (forgiven || c.done >= c.target) ? "met" : "today";
     else if (c.date < PLAN_BACKLOG_RESET) c.state = c.done >= c.target ? "met" : "skipped";
     else c.state = c.done >= c.target ? "met" : "missed";
@@ -3371,14 +3416,14 @@ const computePlan = (progress, today = todayKey()) => {
   const daysLeft = cells.filter(c => c.date >= today).length;
 
   return {
-    cells, todayCell, active, notStarted, finished,
+    cells, todayCell, active, notStarted, finished, todaySkipped,
     baseTarget, backlog, aheadBy, todayTarget, todayDone, remainingToday,
     solvedInPlan, daysLeft, suggestions, revDue, end, backlogList,
   };
 };
 
 // Small card shown at the top of the Dashboard
-function PlanDashboardCard({ plan, onNavigate }) {
+function PlanDashboardCard({ plan, onNavigate, onToggleSkipToday }) {
   const paceText = plan.backlog > 0 ? `Behind by ${plan.backlog}` : plan.aheadBy > 0 ? `Ahead by ${plan.aheadBy}` : "On track";
   const paceColor = plan.backlog > 0 ? "#F85149" : plan.aheadBy > 0 ? "#3FB950" : "#A78BFA";
 
@@ -3386,7 +3431,18 @@ function PlanDashboardCard({ plan, onNavigate }) {
     <Card style={{ border: "1px solid rgba(167,139,250,0.25)", background: "rgba(167,139,250,0.04)" }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10, gap: 8, flexWrap: "wrap" }}>
         <SectionTitle>🎯 Challenge Plan</SectionTitle>
-        <button onClick={() => onNavigate("plan")} style={{ fontSize: 12, color: "#A78BFA", background: "none", border: "none", cursor: "pointer" }}>Open Plan →</button>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          {plan.active && (
+            <button onClick={onToggleSkipToday}
+              style={{ fontSize: 11, fontWeight: 700, padding: "4px 10px", borderRadius: 6, cursor: "pointer",
+                border: `1px solid ${plan.todaySkipped ? "#A78BFA50" : "#F59E0B50"}`,
+                background: plan.todaySkipped ? "rgba(167,139,250,0.12)" : "rgba(245,158,11,0.12)",
+                color: plan.todaySkipped ? "#A78BFA" : "#F59E0B" }}>
+              {plan.todaySkipped ? "↩ Undo Skip" : "⏭ Skip Today (+1d)"}
+            </button>
+          )}
+          <button onClick={() => onNavigate("plan")} style={{ fontSize: 12, color: "#A78BFA", background: "none", border: "none", cursor: "pointer" }}>Open Plan →</button>
+        </div>
       </div>
 
       {plan.notStarted && <p style={{ fontSize: 13, color: "#C9D1D9", margin: 0 }}>Starts on <b>{planLabel(PLAN_START)}</b> — {PLAN_WEEKDAY_TARGET}/day on weekdays, {PLAN_WEEKEND_TARGET}/day on weekends.</p>}
@@ -3396,12 +3452,20 @@ function PlanDashboardCard({ plan, onNavigate }) {
         <>
           <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
             <span style={{ fontSize: 13, color: "#C9D1D9" }}>
-              Today's target
-              {plan.backlog > 0 && <span style={{ color: "#F59E0B" }}> · {plan.backlog} missed, moved to extra days</span>}
+              {plan.todaySkipped ? (
+                <span style={{ color: "#F59E0B" }}>⏭ Today skipped — rescheduled to tomorrow (+1 day)</span>
+              ) : (
+                <>
+                  Today's target
+                  {plan.backlog > 0 && <span style={{ color: "#F59E0B" }}> · {plan.backlog} missed, moved to extra days</span>}
+                </>
+              )}
             </span>
-            <span style={{ fontSize: 13, fontFamily: "monospace", color: "#A78BFA" }}>{plan.todayDone} / {plan.todayTarget}</span>
+            <span style={{ fontSize: 13, fontFamily: "monospace", color: "#A78BFA", whiteSpace: "nowrap" }}>
+              {plan.todaySkipped ? "Skipped" : `${plan.todayDone} / ${plan.todayTarget}`}
+            </span>
           </div>
-          <ProgressBar value={plan.todayDone} max={plan.todayTarget} color={plan.remainingToday === 0 ? "#3FB950" : "#A78BFA"} height={6} animate />
+          <ProgressBar value={plan.todayDone} max={Math.max(1, plan.todayTarget)} color={plan.todaySkipped ? "#F59E0B" : plan.remainingToday === 0 ? "#3FB950" : "#A78BFA"} height={6} animate />
 
           <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 14 }}>
             {[
@@ -3423,9 +3487,9 @@ function PlanDashboardCard({ plan, onNavigate }) {
 
 // The plan page itself is only about the daily target. Streak, heatmap and
 // revisions live on the Dashboard and read from computePlan().
-function ChallengePlan({ progress, onSelectProblem, onNavigate }) {
+function ChallengePlan({ progress, onSelectProblem, onNavigate, planSkips, onToggleSkipToday }) {
   const today = todayKey();
-  const plan = useMemo(() => computePlan(progress, today), [progress, today]);
+  const plan = useMemo(() => computePlan(progress, today, planSkips), [progress, today, planSkips]);
   const solvedTotal = ALL_PROBLEMS.filter(p => ["Solved", "Revised"].includes(progress[p.id]?.status)).length;
 
   const statusText = plan.notStarted ? "Not started" : plan.finished ? "Finished" : plan.backlog > 0 ? `Behind by ${plan.backlog}` : plan.aheadBy > 0 ? `Ahead by ${plan.aheadBy}` : "On track";
@@ -3442,17 +3506,40 @@ function ChallengePlan({ progress, onSelectProblem, onNavigate }) {
 
       {/* Today */}
       <Card>
-        <SectionTitle>Today</SectionTitle>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10, gap: 8, flexWrap: "wrap" }}>
+          <SectionTitle>Today</SectionTitle>
+          {plan.active && (
+            <button onClick={onToggleSkipToday}
+              style={{
+                padding: "6px 12px", borderRadius: 8, fontSize: 12, fontWeight: 700, cursor: "pointer",
+                border: `1px solid ${plan.todaySkipped ? "#A78BFA50" : "#F59E0B50"}`,
+                background: plan.todaySkipped ? "rgba(167,139,250,0.12)" : "rgba(245,158,11,0.12)",
+                color: plan.todaySkipped ? "#A78BFA" : "#F59E0B",
+              }}>
+              {plan.todaySkipped ? "↩ Undo Skip Today" : "⏭ Skip Today (+1 Day)"}
+            </button>
+          )}
+        </div>
         {plan.notStarted && <p style={{ fontSize: 13, color: "#C9D1D9", margin: 0 }}>Your plan starts on <b>{planLabel(PLAN_START)}</b>. Get ready! 💪</p>}
         {plan.finished && <p style={{ fontSize: 13, color: "#C9D1D9", margin: 0 }}>The plan has finished. You solved <b>{plan.solvedInPlan}</b> of {PLAN_TOTAL} planned problems. 🎉</p>}
 
         {plan.active && (
           <>
             <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
-              <span style={{ fontSize: 13, color: "#C9D1D9" }}>{planLabel(today)} · normal target {plan.baseTarget}</span>
-              <span style={{ fontSize: 13, fontFamily: "monospace", color: "#A78BFA" }}>{plan.todayDone} / {plan.todayTarget}</span>
+              <span style={{ fontSize: 13, color: "#C9D1D9" }}>
+                {planLabel(today)} · {plan.todaySkipped ? "Skipped (moved to tomorrow)" : `normal target ${plan.baseTarget}`}
+              </span>
+              <span style={{ fontSize: 13, fontFamily: "monospace", color: "#A78BFA" }}>
+                {plan.todaySkipped ? "Skipped" : `${plan.todayDone} / ${plan.todayTarget}`}
+              </span>
             </div>
-            <ProgressBar value={plan.todayDone} max={plan.todayTarget} color={plan.remainingToday === 0 ? "#3FB950" : "#A78BFA"} height={6} animate />
+            <ProgressBar value={plan.todayDone} max={Math.max(1, plan.todayTarget)} color={plan.todaySkipped ? "#F59E0B" : plan.remainingToday === 0 ? "#3FB950" : "#A78BFA"} height={6} animate />
+
+            {plan.todaySkipped && (
+              <div style={{ marginTop: 12, background: "rgba(245,158,11,0.08)", border: "1px solid rgba(245,158,11,0.3)", borderRadius: 8, padding: "10px 12px", fontSize: 12, color: "#F59E0B" }}>
+                ⏭ Today is skipped due to workload. Today's problems are rescheduled to tomorrow and +1 day was added to your plan (new end: {planLabel(plan.end)}).
+              </div>
+            )}
 
             {plan.backlog > 0 && (
               <div style={{ marginTop: 12, background: "rgba(245,158,11,0.08)", border: "1px solid rgba(245,158,11,0.3)", borderRadius: 8, padding: "10px 12px", fontSize: 12, color: "#F59E0B" }}>
@@ -3460,7 +3547,7 @@ function ChallengePlan({ progress, onSelectProblem, onNavigate }) {
               </div>
             )}
 
-            {plan.suggestions.length > 0 ? (
+            {plan.todaySkipped ? null : plan.suggestions.length > 0 ? (
               <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 14 }}>
                 <div style={{ fontSize: 12, color: "#8B949E" }}>Up next from your sheet:</div>
                 {plan.suggestions.map(p => (
@@ -3525,9 +3612,6 @@ function ChallengePlan({ progress, onSelectProblem, onNavigate }) {
   );
 }
 
-// ════════════════════════════════════════════════════════════════════════════
-// NAV
-// ════════════════════════════════════════════════════════════════════════════
 // ════════════════════════════════════════════════════════════════════════════
 // PYTHON 30-DAY PLAN  (unfinished items carry over to the next day)
 // ════════════════════════════════════════════════════════════════════════════
@@ -3598,9 +3682,11 @@ const PY_LS = "dsa_python_plan_v1";
 const loadPyPlan = () => {
   try {
     const s = JSON.parse(localStorage.getItem(PY_LS));
-    if (s?.start && s.done) return s;
+    if (s?.start && s.done) {
+      return { start: s.start, done: s.done, skipped: Array.isArray(s.skipped) ? s.skipped : [] };
+    }
   } catch {}
-  return { start: todayKey(), done: {} }; // done: { itemId: date ticked }
+  return { start: todayKey(), done: {}, skipped: [] }; // done: { itemId: date ticked }
 };
 
 function PythonPlan() {
@@ -3609,12 +3695,36 @@ function PythonPlan() {
   useEffect(() => { try { localStorage.setItem(PY_LS, JSON.stringify(data)); } catch {} }, [data]);
 
   const today = todayKey();
-  const dateOf = (d) => addDays(data.start, d.day - 1);
+  const skipped = data.skipped || [];
+  const todaySkipped = skipped.includes(today);
+
+  // Map Day 1..30 onto calendar dates starting from data.start, jumping over skipped dates
+  const dayDates = useMemo(() => {
+    const skippedSet = new Set(skipped);
+    const map = {};
+    let cur = data.start;
+    let guard = 0;
+    for (let i = 0; i < PY_DAYS.length && guard < 1000; guard++) {
+      if (!skippedSet.has(cur)) {
+        map[PY_DAYS[i].day] = cur;
+        i++;
+      }
+      cur = planNextDay(cur);
+    }
+    return map;
+  }, [data.start, skipped]);
+
+  const dateOf = (d) => dayDates[d.day];
+  const endDate = dayDates[PY_DAYS[PY_DAYS.length - 1].day];
+  const canSkipToday = today >= data.start && (today <= endDate || todaySkipped);
+
   const completed = PY_DAYS.filter(d => d.items.every(i => data.done[i.id])).length;
-  // today's items + everything unfinished from earlier days (plus what you ticked today)
-  const queue = PY_DAYS.filter(d => dateOf(d) <= today)
-    .map(d => ({ ...d, items: d.items.filter(i => dateOf(d) === today || !data.done[i.id] || data.done[i.id] === today) }))
-    .filter(d => d.items.length);
+  // today's items + everything unfinished from earlier days (hidden when today is skipped)
+  const queue = todaySkipped
+    ? []
+    : PY_DAYS.filter(d => dateOf(d) <= today)
+        .map(d => ({ ...d, items: d.items.filter(i => dateOf(d) === today || !data.done[i.id] || data.done[i.id] === today) }))
+        .filter(d => d.items.length);
   const left = queue.reduce((n, d) => n + d.items.filter(i => !data.done[i.id]).length, 0);
 
   const toggle = (id) => setData(prev => {
@@ -3622,7 +3732,12 @@ function PythonPlan() {
     if (done[id]) delete done[id]; else done[id] = todayKey();
     return { ...prev, done };
   });
-  const reset = () => { if (window.confirm("Reset Python plan progress and restart from today?")) setData({ start: todayKey(), done: {} }); };
+  const toggleSkipToday = () => setData(prev => {
+    const cur = prev.skipped || [];
+    const next = cur.includes(today) ? cur.filter(d => d !== today) : [...cur, today];
+    return { ...prev, skipped: next };
+  });
+  const reset = () => { if (window.confirm("Reset Python plan progress and restart from today?")) setData({ start: todayKey(), done: {}, skipped: [] }); };
 
   const linkStyle = { padding: "6px 12px", borderRadius: 8, fontSize: 12, fontWeight: 700, border: "1px solid #A78BFA40", background: "rgba(167,139,250,.12)", color: "#A78BFA" };
 
@@ -3659,13 +3774,25 @@ function PythonPlan() {
       <Card>
         <SectionTitle>🐍 30-Day Python Plan · CampusX</SectionTitle>
         <div style={{ fontSize: 13, color: "#C9D1D9", marginBottom: 8 }}>
-          {completed}/30 days completed ({Math.round((completed / 30) * 100)}%) · {today < data.start ? `starts ${planLabel(data.start)}` : `${left} item${left === 1 ? "" : "s"} left today`}
+          {completed}/30 days completed ({Math.round((completed / 30) * 100)}%) · {today < data.start ? `starts ${planLabel(data.start)}` : todaySkipped ? "today skipped (resumes tomorrow)" : `${left} item${left === 1 ? "" : "s"} left today`} · ends {planLabel(endDate)}
         </div>
         <ProgressBar value={completed} max={30} color="#A78BFA" height={6} />
-        <div style={{ fontSize: 12, color: "#8B949E", margin: "10px 0" }}>35 videos · about 13h 24m · 4 days of extra practice topics</div>
+        <div style={{ fontSize: 12, color: "#8B949E", margin: "10px 0" }}>
+          35 videos · about 13h 24m · 4 days of extra practice topics{skipped.length > 0 ? ` · ${skipped.length} day${skipped.length === 1 ? "" : "s"} skipped` : ""}
+        </div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
           <a href={`https://www.youtube.com/playlist?list=${PY_PLAYLIST_ID}`} target="_blank" rel="noopener noreferrer" style={linkStyle}>Playlist</a>
           <a href={PY_REPO} target="_blank" rel="noopener noreferrer" style={linkStyle}>GitHub</a>
+          {canSkipToday && (
+            <button onClick={toggleSkipToday} style={{
+              ...linkStyle, cursor: "pointer",
+              borderColor: todaySkipped ? "#A78BFA50" : "#F59E0B50",
+              background: todaySkipped ? "rgba(167,139,250,.12)" : "rgba(245,158,11,.12)",
+              color: todaySkipped ? "#A78BFA" : "#F59E0B",
+            }}>
+              {todaySkipped ? "↩ Undo Skip Today" : "⏭ Skip Today (+1 Day)"}
+            </button>
+          )}
           <button onClick={() => setShowAll(v => !v)} style={{ ...linkStyle, cursor: "pointer" }}>{showAll ? "Show today" : "Show all 30 days"}</button>
           <button onClick={reset} style={{ ...linkStyle, cursor: "pointer", color: "#8B949E", borderColor: "#21262D", background: "#161B22" }}>Reset</button>
           <label style={{ fontSize: 12, color: "#8B949E" }}>
@@ -3675,11 +3802,22 @@ function PythonPlan() {
           </label>
         </div>
       </Card>
+      {!showAll && todaySkipped && (
+        <Card style={{ borderLeft: "3px solid #F59E0B", background: "rgba(245,158,11,0.06)" }}>
+          <div style={{ fontSize: 14, fontWeight: 700, color: "#F59E0B", marginBottom: 4 }}>⏭ Today is skipped</div>
+          <div style={{ fontSize: 13, color: "#C9D1D9" }}>
+            Today's Python tasks have been rescheduled to tomorrow, and +1 day was added to your schedule (new end date: <b>{planLabel(endDate)}</b>).
+          </div>
+        </Card>
+      )}
       {(showAll ? PY_DAYS : queue).map(renderDay)}
     </div>
   );
 }
 
+// ════════════════════════════════════════════════════════════════════════════
+// NAV
+// ════════════════════════════════════════════════════════════════════════════
 const NAV = [
   { id: "dashboard", label: "Dashboard",     icon: "⬡" },
   { id: "roadmap",   label: "A2Z Roadmap",   icon: "◈" },
@@ -3699,6 +3837,7 @@ export default function App() {
   const [progress, setProgress] = useState(load);
   const [activity, setActivity] = useState(loadActivity);
   const [restores, setRestores] = useState(loadRestores);
+  const [planSkips, setPlanSkips] = useState(loadPlanSkips);
   const [practice, setPractice] = useState(loadPractice);
   const [settings, setSettings] = useState(loadSettings);
   const [profile, setProfile] = useState(loadProfile);
@@ -3708,6 +3847,7 @@ export default function App() {
   useEffect(() => { save(progress); }, [progress]);
   useEffect(() => { saveActivity(activity); }, [activity]);
   useEffect(() => { saveRestores(restores); }, [restores]);
+  useEffect(() => { savePlanSkips(planSkips); }, [planSkips]);
   useEffect(() => { savePractice(practice); }, [practice]);
   useEffect(() => { saveSettings(settings); }, [settings]);
   useEffect(() => { saveProfile(profile); }, [profile]);
@@ -3716,6 +3856,11 @@ export default function App() {
   const bumpActivityState = (dateKey, by = 1) => setActivity(a => bumpActivity(a, dateKey, by));
   const setDailyGoal = (n) => setSettings(s => ({ ...s, dailyGoal: Math.max(1, Math.min(50, n)) }));
   const navigate = (p) => { setPage(p); setSelected(null); setSidebarOpen(false); };
+
+  const togglePlanSkipToday = () => {
+    const today = todayKey();
+    setPlanSkips(prev => prev.includes(today) ? prev.filter(d => d !== today) : [...prev, today]);
+  };
 
   const restoreStreak = () => {
     const { canRestore, missed } = getRestoreInfo(activity, restores);
@@ -3737,6 +3882,7 @@ export default function App() {
         if (data.progress) setProgress(data.progress);
         if (data.activity) setActivity(data.activity);
         if (Array.isArray(data.restores)) setRestores(data.restores);
+        if (Array.isArray(data.planSkips)) setPlanSkips(data.planSkips);
       } catch { alert("Invalid backup file."); }
     };
     reader.readAsText(file);
@@ -3744,7 +3890,7 @@ export default function App() {
 
   const solved = ALL_PROBLEMS.filter(p => ["Solved", "Revised"].includes(progress[p.id]?.status)).length;
   const total = ALL_PROBLEMS.length;
-  const plan = useMemo(() => computePlan(progress), [progress]);
+  const plan = useMemo(() => computePlan(progress, todayKey(), planSkips), [progress, planSkips]);
   const activePage = selected ? null : page;
 
   const initials = profile.name ? profile.name.split(" ").map(w => w[0]).join("").toUpperCase().slice(0, 2) : "?";
@@ -3895,10 +4041,10 @@ export default function App() {
           {plan.active && (
             <button onClick={() => navigate("plan")} title="Today's Challenge Plan"
               style={{ padding: "4px 10px", borderRadius: 8, fontSize: 12, fontWeight: 700, fontFamily: "monospace", cursor: "pointer", flexShrink: 0,
-                border: `1px solid ${plan.remainingToday === 0 ? "#3FB95050" : "#A78BFA50"}`,
-                background: plan.remainingToday === 0 ? "rgba(63,185,80,.12)" : "rgba(167,139,250,.12)",
-                color: plan.remainingToday === 0 ? "#3FB950" : "#A78BFA" }}>
-              🎯 {plan.todayDone}/{plan.todayTarget}
+                border: `1px solid ${plan.todaySkipped ? "#F59E0B50" : plan.remainingToday === 0 ? "#3FB95050" : "#A78BFA50"}`,
+                background: plan.todaySkipped ? "rgba(245,158,11,.12)" : plan.remainingToday === 0 ? "rgba(63,185,80,.12)" : "rgba(167,139,250,.12)",
+                color: plan.todaySkipped ? "#F59E0B" : plan.remainingToday === 0 ? "#3FB950" : "#A78BFA" }}>
+              {plan.todaySkipped ? "⏭ Skipped" : `🎯 ${plan.todayDone}/${plan.todayTarget}`}
             </button>
           )}
           {/* Profile button in topbar */}
@@ -3916,13 +4062,13 @@ export default function App() {
         <main style={{ flex: 1, overflowY: "auto", padding: "16px" }}>
           {selected
             ? <ProblemDetail problem={selected} progress={progress} onBack={() => setSelected(null)} onUpdate={updateProgress} onActivity={bumpActivityState} />
-            : page === "dashboard" ? <Dashboard progress={progress} activity={activity} restores={restores} onRestore={restoreStreak} settings={settings} onSetDailyGoal={setDailyGoal} onNavigate={navigate} onImport={handleImport} onSelectProblem={p => setSelected(p)} onQuickPractice={startQuickPractice} />
+            : page === "dashboard" ? <Dashboard progress={progress} activity={activity} restores={restores} onRestore={restoreStreak} settings={settings} onSetDailyGoal={setDailyGoal} onNavigate={navigate} onImport={handleImport} onSelectProblem={p => setSelected(p)} onQuickPractice={startQuickPractice} planSkips={planSkips} onToggleSkipToday={togglePlanSkipToday} />
               : page === "roadmap" ? <Roadmap progress={progress} onSelectProblem={p => setSelected(p)} />
                 : page === "problems" ? <ProblemList progress={progress} onSelect={p => setSelected(p)} />
                   : page === "practice" ? <PracticeMode progress={progress} practice={practice} setPractice={setPractice} onSelectProblem={p => setSelected(p)} />
                     : page === "planner" ? <DailyPlanner />
                     : page === "python" ? <PythonPlan />
-                    : page === "plan" ? <ChallengePlan progress={progress} onSelectProblem={p => setSelected(p)} onNavigate={navigate} />
+                    : page === "plan" ? <ChallengePlan progress={progress} onSelectProblem={p => setSelected(p)} onNavigate={navigate} planSkips={planSkips} onToggleSkipToday={togglePlanSkipToday} />
                     : null
           }
         </main>
