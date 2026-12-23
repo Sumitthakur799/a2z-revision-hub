@@ -2347,9 +2347,185 @@ function PlanDashboardCard({ plan, onNavigate, onSkipToday, onUndoSkipToday }) {
 }
 
 // ════════════════════════════════════════════════════════════════════════════
+// MISTAKE PATTERNS, COMPLEXITY ANALYZER & CONSISTENCY HELPERS
+// ════════════════════════════════════════════════════════════════════════════
+const MISTAKE_PATTERNS = [
+  { id: "Edge Case",     color: "#FBBF24", bg: "rgba(251,191,36,0.14)" },
+  { id: "Off-by-one",    color: "#F87171", bg: "rgba(248,113,113,0.14)" },
+  { id: "Logic Bug",     color: "#A78BFA", bg: "rgba(167,139,250,0.14)" },
+  { id: "Syntax Error",  color: "#FB7185", bg: "rgba(251,113,133,0.14)" },
+  { id: "TLE / Slow TC", color: "#38BDF8", bg: "rgba(56,189,248,0.14)" },
+  { id: "Overflow",      color: "#F97316", bg: "rgba(249,115,22,0.14)" },
+];
+const MISTAKE_STYLE = (tag) => MISTAKE_PATTERNS.find(m => m.id.toLowerCase() === String(tag).toLowerCase()) || { color: "#C4B5FD", bg: "rgba(167,139,250,0.14)" };
+
+const classifyMistakeTag = ({ verdict, compileError, code, input, hintData }) => {
+  const txt = `${hintData?.title || ""} ${hintData?.hint || ""}`.toLowerCase();
+  const v = (verdict || "").toLowerCase();
+  if (compileError || v.includes("compil")) return "Syntax Error";
+  if (v.includes("time limit") || txt.includes("infinite") || txt.includes("slow") || txt.includes("o(n")) return "TLE / Slow TC";
+  if (txt.includes("overflow") || txt.includes("long long")) return "Overflow";
+  if (txt.includes("off-by-one") || txt.includes("out-of-bounds") || txt.includes("<= ")) return "Off-by-one";
+  if (txt.includes("negative") || txt.includes("zero init") || txt.includes("empty") || txt.includes("single") || txt.includes("edge") || /(^|[\s\n])-\d+/.test(input || "")) return "Edge Case";
+  if (v.includes("runtime") || /<=\s*[a-zA-Z_]\w*\.size\s*\(\)/.test(code || "")) return "Off-by-one";
+  return "Logic Bug";
+};
+
+const estimateOfflineComplexity = (code) => {
+  const c = (code || "").replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
+  const loops = [...c.matchAll(/\b(?:for|while)\s*\(/g)].length;
+  const hasSort = /\bsort\s*\(/.test(c);
+  const hasNested = /\b(?:for|while)\s*\([^{;]*\)\s*\{[^}]*\b(?:for|while)\s*\(/.test(c);
+  const hasMid = /\bmid\b/.test(c) && /\bwhile\s*\(/.test(c) && loops <= 2;
+  const hasHashOrVec = /\b(?:unordered_map|unordered_set|map|set|stack|queue|priority_queue|vector)\s*</.test(c.replace(/^\s*class\s+Solution[\s\S]*?public:\s*[^\{]+/, ""));
+  const hasDp = /\bdp\b/.test(c);
+
+  let time = "O(n)";
+  let space = hasHashOrVec ? "O(n)" : "O(1)";
+  let verdict = "optimal";
+  let summary = "Looks linear and clean — double-check if extra memory is strictly needed.";
+  if (hasNested && !hasDp) {
+    time = "O(n²)";
+    verdict = "improvable";
+    summary = "Detected nested loops — check if HashMap, Two Pointers, Prefix Sum, or Binary Search can bring this down to O(n) or O(n log n).";
+  } else if (hasSort) {
+    time = "O(n log n)";
+    verdict = "optimal";
+    summary = "Uses sorting — strong general approach; verify if an O(n) counting/hashing pass is possible when range is bounded.";
+  } else if (hasMid) {
+    time = "O(log n)";
+    space = "O(1)";
+    verdict = "optimal";
+    summary = "Logarithmic Binary Search complexity with constant extra space — interview favorite!";
+  } else if (hasDp) {
+    time = "O(n·m)";
+    space = "O(n·m)";
+    verdict = "improvable";
+    summary = "DP solution accepted! For interviews, mention how you can space-optimize the DP table to 1D/variables.";
+  }
+  return {
+    source: "offline",
+    time,
+    space,
+    verdict,
+    summary,
+    followup: "Can you explain the worst-case edge case and how this behaves for huge inputs (n = 10⁶)?",
+  };
+};
+
+const requestComplexityReview = async ({ cfg, problemName, problemHint, code }) => {
+  const key = (cfg?.geminiApiKey || "").trim();
+  if (!key) {
+    const est = estimateOfflineComplexity(code);
+    return { ...est, needsKey: true };
+  }
+  const chosenModel = (cfg?.geminiModel || "auto").trim();
+  const prompt = [
+    "You are a senior FAANG interview coach. Analyze the Time and Space Complexity of this ACCEPTED C++ solution.",
+    "Reply STRICT JSON ONLY with keys: time (short like 'O(n)'), space (short like 'O(1)'), verdict ('optimal' or 'improvable'), summary (1-2 crisp Hinglish/English sentences — no full solution code), followup (1 sharp interview follow-up question).",
+    `Problem: ${problemName}`,
+    problemHint ? `Task: ${problemHint}` : "",
+    `Accepted C++ Code:\n${(code || "").slice(0, 3500)}`,
+  ].filter(Boolean).join("\n\n");
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
+  try {
+    let candidates = [];
+    if (chosenModel && chosenModel !== "auto") candidates.push(chosenModel);
+    const discovered = await discoverGeminiModels(key, controller.signal).catch(() => []);
+    for (const m of discovered) if (!candidates.includes(m)) candidates.push(m);
+    for (const m of ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest"]) {
+      if (!candidates.includes(m)) candidates.push(m);
+    }
+    let resData = null;
+    for (const model of candidates.slice(0, 5)) {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: { temperature: 0.2, maxOutputTokens: 700, responseMimeType: "application/json" },
+        }),
+      });
+      if (res.ok) { resData = await res.json(); break; }
+      if (res.status !== 404) break;
+    }
+    if (!resData) return { ...estimateOfflineComplexity(code), apiError: "Gemini unavailable — showing instant estimate." };
+    const raw = (resData?.candidates?.[0]?.content?.parts || []).map(p => p.text || "").join("\n").trim();
+    const cleaned = raw.replace(/^```(?:json)?\s*/i, "").replace(/```$/, "").trim();
+    const match = cleaned.match(/\{[\s\S]*\}/);
+    const parsed = JSON.parse(match ? match[0] : cleaned);
+    return {
+      source: "gemini",
+      time: String(parsed.time || "O(n)").slice(0, 24),
+      space: String(parsed.space || "O(1)").slice(0, 24),
+      verdict: parsed.verdict === "improvable" ? "improvable" : "optimal",
+      summary: String(parsed.summary || "Accepted cleanly!"),
+      followup: parsed.followup ? String(parsed.followup) : "",
+    };
+  } catch {
+    return { ...estimateOfflineComplexity(code), apiError: "AI unavailable — showing instant estimate." };
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+const downloadDailyReminderIcs = (hour = 20, minute = 0) => {
+  const now = new Date();
+  const y = now.getFullYear();
+  const mo = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  const hh = String(hour).padStart(2, "0");
+  const mm = String(minute).padStart(2, "0");
+  const endHh = String((hour + 1) % 24).padStart(2, "0");
+  const stamp = `${y}${mo}${d}T${hh}${mm}00`;
+  const endStamp = `${y}${mo}${d}T${endHh}${mm}00`;
+  const ics = [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "PRODID:-//A2Z Revision Hub//Daily DSA//EN",
+    "BEGIN:VEVENT",
+    `UID:a2z-daily-dsa-${Date.now()}@local`,
+    `DTSTAMP:${stamp}`,
+    `DTSTART:${stamp}`,
+    `DTEND:${endStamp}`,
+    "RRULE:FREQ=DAILY",
+    "SUMMARY:A2Z DSA Practice — Keep the Streak Alive",
+    "DESCRIPTION:One placement can change generations. Complete at least 1 problem or 2 revisions in A2Z Revision Hub!",
+    "BEGIN:VALARM",
+    "TRIGGER:-PT10M",
+    "ACTION:DISPLAY",
+    "DESCRIPTION:A2Z DSA Practice starts in 10 minutes!",
+    "END:VALARM",
+    "END:VEVENT",
+    "END:VCALENDAR",
+  ].join("\r\n");
+  const blob = new Blob([ics], { type: "text/calendar;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "a2z-daily-dsa-reminder.ics";
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+};
+
+const getTimeLeftToday = () => {
+  const now = new Date();
+  const end = new Date(now);
+  end.setHours(23, 59, 59, 999);
+  const mins = Math.max(0, Math.floor((end - now) / 60000));
+  return { h: Math.floor(mins / 60), m: mins % 60 };
+};
+
+// ════════════════════════════════════════════════════════════════════════════
 // DASHBOARD
 // ════════════════════════════════════════════════════════════════════════════
-function Dashboard({ profile, progress, activity, restores, skippedDays, onSkipToday, onUndoSkipToday, onRestore, settings, onSetDailyGoal, onNavigate, onImport, onSelectProblem, onQuickPractice }) {
+function Dashboard({ profile, progress, activity, restores, skippedDays, onSkipToday, onUndoSkipToday, onRestore, settings, onSetDailyGoal, onNavigate, onImport, onSelectProblem, onQuickPractice, onPracticeTag }) {
   const solved = ALL_PROBLEMS.filter(p => ["Solved", "Revised"].includes(progress[p.id]?.status)).length;
   const total = ALL_PROBLEMS.length;
   const pct = total > 0 ? Math.round((solved / total) * 100) : 0;
@@ -2368,7 +2544,57 @@ function Dashboard({ profile, progress, activity, restores, skippedDays, onSkipT
   const records = useMemo(() => computePersonalRecords(activity, restores), [activity, restores]);
   const milestone = getMilestoneData(solved);
   const firstName = (profile?.name || "Coder").split(" ")[0];
-  const revQueue = plan.revDue;
+  const [showAllRevs, setShowAllRevs] = useState(false);
+  const [timeLeft, setTimeLeft] = useState(getTimeLeftToday);
+  useEffect(() => {
+    const iv = setInterval(() => setTimeLeft(getTimeLeftToday()), 60000);
+    return () => clearInterval(iv);
+  }, []);
+
+  // Smart Priority Revision Queue: oldest overdue + mistake-tagged first!
+  const revQueue = useMemo(() => {
+    return [...plan.revDue].sort((a, b) => {
+      const aDue = (progress[a.id]?.revisionHistory || []).find(r => !r.done && r.dueDate <= today)?.dueDate || today;
+      const bDue = (progress[b.id]?.revisionHistory || []).find(r => !r.done && r.dueDate <= today)?.dueDate || today;
+      if (aDue !== bDue) return aDue < bDue ? -1 : 1;
+      return (progress[b.id]?.mistakeTags?.length || 0) - (progress[a.id]?.mistakeTags?.length || 0);
+    });
+  }, [plan.revDue, progress, today]);
+
+  // Top 3 Weak Mistakes Analytics
+  const topMistakes = useMemo(() => {
+    const map = {};
+    ALL_PROBLEMS.forEach(p => {
+      const mt = progress[p.id]?.mistakeTags || [];
+      mt.forEach(tag => {
+        if (!tag) return;
+        if (!map[tag]) map[tag] = { tag, problems: [] };
+        if (!map[tag].problems.some(x => x.id === p.id)) map[tag].problems.push(p);
+      });
+    });
+    return Object.values(map).sort((a, b) => b.problems.length - a.problems.length).slice(0, 3);
+  }, [progress]);
+
+  // Weekly Consistency Scorecard (last 7 days)
+  const weekly = useMemo(() => {
+    const days = [];
+    let activeDays = 0;
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date();
+      d.setDate(d.getDate() - i);
+      const key = toKey(d);
+      const count = activity[key] || 0;
+      if (count > 0) activeDays++;
+      days.push({ key, label: d.toLocaleDateString("en-US", { weekday: "short" }).slice(0, 1), count, isToday: i === 0 });
+    }
+    const sum = computeSummary(progress, activity, 7);
+    const grade = activeDays >= 7 ? "S" : activeDays >= 6 ? "A" : activeDays >= 4 ? "B" : activeDays >= 2 ? "C" : "D";
+    const gradeColor = { S: "#FCD34D", A: "#4ADE80", B: "#67E8F9", C: "#C4B5FD", D: "#FCA5A5" }[grade];
+    return { days, activeDays, solved: sum.solvedCount, revised: sum.revisedCount, grade, gradeColor };
+  }, [activity, progress]);
+
+  const daySecured = solvedToday >= 1 || revisedToday >= 2;
+  const visibleRevs = showAllRevs ? revQueue : revQueue.slice(0, 3);
 
   const solvedCount = useCountUp(solved, 1000, true);
   const todayCount = useCountUp(solvedToday, 800, true);
@@ -2414,6 +2640,17 @@ function Dashboard({ profile, progress, activity, restores, skippedDays, onSkipT
               ? (plan.remainingToday === 0 ? "Daily target complete — bonus problems put you ahead!" : `${plan.remainingToday} problem${plan.remainingToday === 1 ? "" : "s"} left to hit today’s target.`)
               : plan.isSkippedToday ? "Rest day active. Come back stronger tomorrow!" : "Stay consistent and trust the process."}
           </p>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginTop: 9 }}>
+            <span style={{
+              fontSize: 11, fontWeight: 800, padding: "3px 10px", borderRadius: 99,
+              fontFamily: "'JetBrains Mono', monospace",
+              color: daySecured ? "#4ADE80" : "#FDE68A",
+              background: daySecured ? "rgba(63,185,80,0.16)" : "rgba(245,158,11,0.14)",
+              border: `1px solid ${daySecured ? "rgba(74,222,128,0.45)" : "rgba(251,191,36,0.38)"}`,
+            }}>
+              {daySecured ? "✅ Day Secured · Streak Safe" : `⏳ ${timeLeft.h}h ${timeLeft.m}m left · Min: 1 solve or 2 rev`}
+            </span>
+          </div>
         </div>
 
         <div style={{ position: "relative", zIndex: 1, display: "flex", gap: 9, flexWrap: "wrap", alignItems: "center" }}>
@@ -2513,7 +2750,12 @@ function Dashboard({ profile, progress, activity, restores, skippedDays, onSkipT
                 : `${revQueue.length} problem${revQueue.length === 1 ? "" : "s"} waiting for active recall to lock into long-term memory.`}
             </div>
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            {revQueue.length > 3 && (
+              <GlowButton variant={showAllRevs ? "purple" : "ghost"} size="sm" onClick={() => setShowAllRevs(v => !v)}>
+                {showAllRevs ? "Top 3 Priority" : `Show All (${revQueue.length})`}
+              </GlowButton>
+            )}
             <span style={{ fontSize: 11.5, fontFamily: "'JetBrains Mono', monospace", background: revQueue.length > 0 ? "rgba(167,139,250,.22)" : "rgba(63,185,80,.16)", border: `1px solid ${revQueue.length > 0 ? "rgba(167,139,250,.45)" : "rgba(74,222,128,.35)"}`, color: revQueue.length > 0 ? "#EDE9FE" : "#4ADE80", padding: "4px 11px", borderRadius: 99, fontWeight: 800 }}>
               {revQueue.length === 0 ? "✓ ALL CAUGHT UP" : `${revQueue.length} DUE NOW`}
             </span>
@@ -2525,11 +2767,12 @@ function Dashboard({ profile, progress, activity, restores, skippedDays, onSkipT
             🔥 Zero revisions due today. Solve today’s target to stay ahead!
           </div>
         ) : (
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(310px, 1fr))", gap: 11, maxHeight: 440, overflowY: "auto", paddingRight: 4 }}>
-            {revQueue.map(p => {
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(310px, 1fr))", gap: 11, maxHeight: showAllRevs ? 460 : "none", overflowY: showAllRevs ? "auto" : "visible", paddingRight: showAllRevs ? 4 : 0 }}>
+            {visibleRevs.map(p => {
               const dueItem = (progress[p.id]?.revisionHistory || []).find(r => !r.done && r.dueDate <= today);
               const isOverdue = dueItem && dueItem.dueDate < today;
               const diffCol = DC(p.difficulty);
+              const cx = progress[p.id]?.complexity;
               return (
                 <div
                   key={p.id}
@@ -2557,9 +2800,14 @@ function Dashboard({ profile, progress, activity, restores, skippedDays, onSkipT
                     </span>
                   </div>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                      <span style={{ width: 7, height: 7, borderRadius: "50%", background: diffCol, boxShadow: `0 0 8px ${diffCol}` }} />
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                      <span style={{ width: 7, height: 7, borderRadius: "50%", background: diffCol }} />
                       <span style={{ fontSize: 11, fontWeight: 700, color: diffCol }}>{p.difficulty}</span>
+                      {cx?.time && (
+                        <span style={{ fontSize: 10, fontWeight: 800, fontFamily: "'JetBrains Mono', monospace", padding: "1px 6px", borderRadius: 5, color: cx.verdict === "improvable" ? "#FCD34D" : "#4ADE80", background: cx.verdict === "improvable" ? "rgba(245,158,11,0.14)" : "rgba(63,185,80,0.14)", border: `1px solid ${cx.verdict === "improvable" ? "rgba(251,191,36,0.35)" : "rgba(74,222,128,0.35)"}` }}>
+                          ⚡ {cx.time}/{cx.space}
+                        </span>
+                      )}
                       <NotesIndicator progress={progress} problemId={p.id} />
                     </div>
                     <LinkPills p={p} compact />
@@ -2570,6 +2818,84 @@ function Dashboard({ profile, progress, activity, restores, skippedDays, onSkipT
           </div>
         )}
       </Card>
+
+      {/* ── Bento Row: Top 3 Weak Mistakes + Weekly Consistency Scorecard ── */}
+      <div className="two-col" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+        <Card tilt={false}>
+          <SectionTitle style={{ marginBottom: 4 }}>🎯 Your Top 3 Weak Mistakes</SectionTitle>
+          <p style={{ fontSize: 11.5, color: "#8B949E", marginBottom: 12 }}>Auto-logged when you hit errors or ask AI Hints. Click Practice to crush them!</p>
+          {topMistakes.length === 0 ? (
+            <div style={{ padding: "22px 14px", borderRadius: 11, background: "rgba(63,185,80,0.06)", border: "1px dashed rgba(74,222,128,0.28)", textAlign: "center", fontSize: 12.5, color: "#86EFAC", fontWeight: 600 }}>
+              ✨ Zero repeated mistakes logged yet — solve problems or click AI Hints to build your personal mistake notebook!
+            </div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              {topMistakes.map(({ tag, problems }) => {
+                const st = MISTAKE_STYLE(tag);
+                const maxCnt = Math.max(topMistakes[0]?.problems.length || 1, 1);
+                return (
+                  <div key={tag} style={{ padding: "10px 12px", borderRadius: 11, background: "rgba(15,20,30,0.9)", border: "1px solid rgba(255,255,255,0.07)", display: "flex", flexDirection: "column", gap: 7 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
+                        <span style={{ fontSize: 11.5, fontWeight: 800, color: st.color, background: st.bg, border: `1px solid ${st.color}45`, padding: "2px 8px", borderRadius: 99 }}>{tag}</span>
+                        <span style={{ fontSize: 11.5, fontFamily: "'JetBrains Mono', monospace", color: "#CBD5E1", fontWeight: 700 }}>{problems.length}</span>
+                      </div>
+                      <GlowButton variant="ghost" size="sm" onClick={() => onPracticeTag?.(tag, problems)}>🔁 Practice</GlowButton>
+                    </div>
+                    <ProgressBar value={problems.length} max={maxCnt} color={st.color} height={5} />
+                    <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
+                      {problems.slice(0, 3).map(p => (
+                        <button key={p.id} onClick={() => onSelectProblem(p)}
+                          style={{ fontSize: 10.5, padding: "2px 7px", borderRadius: 6, border: "1px solid rgba(255,255,255,0.08)", background: "rgba(255,255,255,0.04)", color: "#CBD5E1", cursor: "pointer", maxWidth: 180, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          {p.name}
+                        </button>
+                      ))}
+                      {problems.length > 3 && <span style={{ fontSize: 10.5, color: "#64748B", alignSelf: "center" }}>+{problems.length - 3} more</span>}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </Card>
+
+        <Card tilt={false}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10, marginBottom: 12 }}>
+            <div>
+              <SectionTitle style={{ marginBottom: 3 }}>📅 Weekly Consistency</SectionTitle>
+              <div style={{ fontSize: 11.5, color: "#8B949E" }}>Last 7 days active habit score</div>
+            </div>
+            <div style={{ width: 42, height: 42, borderRadius: 12, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 20, fontWeight: 900, fontFamily: "'JetBrains Mono', monospace", color: weekly.gradeColor, background: `${weekly.gradeColor}1C`, border: `1px solid ${weekly.gradeColor}55` }}>
+              {weekly.grade}
+            </div>
+          </div>
+
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 6, marginBottom: 14 }}>
+            {weekly.days.map(d => (
+              <div key={d.key} title={`${d.key}: ${d.count} actions`}
+                style={{
+                  textAlign: "center", padding: "9px 4px", borderRadius: 10,
+                  background: d.count > 0 ? "rgba(63,185,80,0.18)" : "rgba(255,255,255,0.03)",
+                  border: d.isToday ? "1px solid rgba(167,139,250,0.65)" : d.count > 0 ? "1px solid rgba(74,222,128,0.4)" : "1px solid rgba(255,255,255,0.06)",
+                }}>
+                <div style={{ fontSize: 10, fontWeight: 800, color: d.isToday ? "#DDD6FE" : "#64748B", marginBottom: 4 }}>{d.label}</div>
+                <div style={{ fontSize: 12, fontWeight: 900, fontFamily: "'JetBrains Mono', monospace", color: d.count > 0 ? "#4ADE80" : "#475569" }}>{d.count > 0 ? d.count : "·"}</div>
+              </div>
+            ))}
+          </div>
+
+          <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, color: "#CBD5E1", marginBottom: 6, fontFamily: "'JetBrains Mono', monospace" }}>
+            <span><b style={{ color: "#4ADE80" }}>{weekly.activeDays}/7</b> active days</span>
+            <span><b style={{ color: "#67E8F9" }}>{weekly.solved}</b> solved · <b style={{ color: "#C4B5FD" }}>{weekly.revised}</b> rev</span>
+          </div>
+          <ProgressBar value={weekly.activeDays} max={7} color={weekly.activeDays >= 6 ? "#4ADE80" : "#A78BFA"} height={6} />
+
+          <div style={{ marginTop: 14, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <span style={{ fontSize: 11, color: "#64748B" }}>Daily habit nudge:</span>
+            <GlowButton variant="cyan" size="sm" onClick={() => downloadDailyReminderIcs(20, 0)}>⏰ Daily 8 PM Calendar (.ics)</GlowButton>
+          </div>
+        </Card>
+      </div>
 
       {/* ── Bento Row 2: Summary + Personal Records ── */}
       <div className="two-col" style={{ display: "grid", gridTemplateColumns: "1.15fr 0.85fr", gap: 16 }}>
@@ -4976,7 +5302,7 @@ const ALL_JUDGES = {
   ...JUDGE_BATCH_7,
 };
 
-function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, onToast }) {
+function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, savedComplexity, onSaveComplexity, onLogMistake, onToast }) {
   const spec = ALL_JUDGES[problem.id];
   const [editorMode, setEditorMode] = useState("judge"); // "judge" | "free"
   const [code, setCode] = useState(() => loadCppCodeMap()[problem.id] ?? spec?.starter ?? "");
@@ -4997,6 +5323,7 @@ function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, onToa
   const [statusMsg, setStatusMsg] = useState("");
   const [results, setResults] = useState(null);
   const [aiHintState, setAiHintState] = useState(null); // { key, loading, data, level }
+  const [complexityState, setComplexityState] = useState(null); // { loading, data }
 
   const monacoRef = useRef(null);
   const editorInstRef = useRef(null);
@@ -5028,6 +5355,7 @@ function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, onToa
     setSelectedCaseIdx(0);
     setActiveTab("problem");
     setAiHintState(null);
+    setComplexityState(savedComplexity ? { loading: false, data: savedComplexity } : null);
     clearMarkers();
   }, [problem.id, spec?.starter]);
 
@@ -5088,6 +5416,31 @@ function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, onToa
     });
     setAiHintState({ key, loading: false, data, level });
     if (data?.line) jumpToLine(data.line);
+    if (level === 1 && onLogMistake) {
+      const mTag = classifyMistakeTag({ verdict, compileError, code: activeCode, input, hintData: data });
+      onLogMistake(mTag);
+    }
+  };
+
+  const analyzeComplexity = async () => {
+    setComplexityState({ loading: true, data: null });
+    const data = await requestComplexityReview({
+      cfg,
+      problemName: problem.name,
+      problemHint: spec?.hint || "",
+      code: activeCode,
+    });
+    setComplexityState({ loading: false, data });
+    if (data?.time && onSaveComplexity) {
+      onSaveComplexity({
+        time: data.time,
+        space: data.space,
+        verdict: data.verdict,
+        summary: data.summary,
+        updatedAt: todayKey(),
+      });
+    }
+    onToast?.(`⚡ ${data.time} Time · ${data.space} Space`, data.verdict === "optimal" ? "rgba(74,222,128,0.55)" : "rgba(251,191,36,0.55)");
   };
 
   const applyMarkers = (markers) => {
@@ -5672,10 +6025,58 @@ function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, onToa
                             </span>
                           </div>
                           <ProgressBar value={results.passed} max={results.total} color={results.allPassed ? "#4ADE80" : "#F87171"} height={5} />
-                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12, color: results.allPassed ? "#BBF7D0" : "#FECACA", fontWeight: 600 }}>
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12, color: results.allPassed ? "#BBF7D0" : "#FECACA", fontWeight: 600, gap: 8, flexWrap: "wrap" }}>
                             <span>{results.passed} / {results.total} testcases passed</span>
-                            {results.mode === "submit" && results.allPassed && <span>✅ Added to Solved</span>}
+                            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                              {results.mode === "submit" && results.allPassed && <span>✅ Added to Solved</span>}
+                              {results.allPassed && (
+                                <GlowButton variant="purple" size="sm" disabled={!!complexityState?.loading} onClick={analyzeComplexity}>
+                                  {complexityState?.loading ? "⏳ Analyzing…" : complexityState?.data ? "↺ Re-analyze TC/SC" : "⚡ Analyze TC/SC"}
+                                </GlowButton>
+                              )}
+                            </div>
                           </div>
+
+                          {results.allPassed && complexityState && (
+                            <div style={{
+                              marginTop: 4, padding: "11px 12px", borderRadius: 10,
+                              background: "rgba(10,14,24,0.88)",
+                              border: `1px solid ${complexityState.data?.verdict === "improvable" ? "rgba(251,191,36,0.45)" : "rgba(74,222,128,0.42)"}`,
+                              display: "flex", flexDirection: "column", gap: 7,
+                            }}>
+                              {complexityState.loading ? (
+                                <div style={{ fontSize: 12, color: "#CBD5E1" }}>Analyzing Time & Space complexity of your accepted code…</div>
+                              ) : complexityState.data ? (
+                                <>
+                                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                                      <span style={{ fontSize: 11, fontWeight: 800, fontFamily: "'JetBrains Mono', monospace", padding: "2px 8px", borderRadius: 7, color: "#67E8F9", background: "rgba(34,211,238,0.14)", border: "1px solid rgba(34,211,238,0.38)" }}>
+                                        ⏱ {complexityState.data.time}
+                                      </span>
+                                      <span style={{ fontSize: 11, fontWeight: 800, fontFamily: "'JetBrains Mono', monospace", padding: "2px 8px", borderRadius: 7, color: "#C4B5FD", background: "rgba(167,139,250,0.14)", border: "1px solid rgba(167,139,250,0.38)" }}>
+                                        💾 {complexityState.data.space}
+                                      </span>
+                                    </div>
+                                    <span style={{ fontSize: 10, fontWeight: 900, letterSpacing: "0.06em", padding: "2px 8px", borderRadius: 99, color: complexityState.data.verdict === "improvable" ? "#FDE68A" : "#4ADE80", background: complexityState.data.verdict === "improvable" ? "rgba(245,158,11,0.18)" : "rgba(63,185,80,0.18)", border: `1px solid ${complexityState.data.verdict === "improvable" ? "rgba(251,191,36,0.45)" : "rgba(74,222,128,0.45)"}` }}>
+                                      {complexityState.data.verdict === "improvable" ? "⚡ CAN OPTIMIZE" : "🏆 OPTIMAL"}
+                                    </span>
+                                  </div>
+                                  <div style={{ fontSize: 12, color: "#E2E8F0", lineHeight: 1.5 }}>{renderHintText(complexityState.data.summary)}</div>
+                                  {complexityState.data.followup && (
+                                    <div style={{ fontSize: 11.5, color: "#DDD6FE", background: "rgba(139,92,246,0.12)", borderRadius: 7, padding: "6px 8px" }}>
+                                      🎤 <b>Interview Follow-up:</b> {renderHintText(complexityState.data.followup)}
+                                    </div>
+                                  )}
+                                  {complexityState.data.apiError && (
+                                    <div style={{ fontSize: 10.5, color: "#FCD34D" }}>⚠ {complexityState.data.apiError}</div>
+                                  )}
+                                  {complexityState.data.needsKey && (
+                                    <div><GlowButton variant="cyan" size="sm" onClick={() => setShowSettings(true)}>⚙ Add free Gemini key for AI review</GlowButton></div>
+                                  )}
+                                </>
+                              ) : null}
+                            </div>
+                          )}
                         </motion.div>
                       )}
 
@@ -5966,6 +6367,11 @@ function ProblemDetail({ problem, progress, onBack, onUpdate, onActivity, onToas
                   🔒 Submit in IDE to Solve
                 </span>
               )}
+              {pr.complexity?.time && (
+                <span style={{ color: pr.complexity.verdict === "improvable" ? "#FCD34D" : "#4ADE80", background: pr.complexity.verdict === "improvable" ? "rgba(245,158,11,.14)" : "rgba(63,185,80,.14)", border: `1px solid ${pr.complexity.verdict === "improvable" ? "rgba(251,191,36,.35)" : "rgba(74,222,128,.35)"}`, padding: "2px 9px", borderRadius: 6, fontSize: 11, fontWeight: 800, fontFamily: "'JetBrains Mono', monospace" }}>
+                  ⚡ {pr.complexity.time} · {pr.complexity.space}
+                </span>
+              )}
             </div>
 
             <h1 style={{ fontSize: "clamp(22px, 2.4vw, 27px)", fontWeight: 900, color: "#FFFFFF", margin: "0 0 10px 0", lineHeight: 1.25, letterSpacing: "-0.025em" }}>{problem.name}</h1>
@@ -6071,6 +6477,28 @@ function ProblemDetail({ problem, progress, onBack, onUpdate, onActivity, onToas
                 <span style={{ fontSize: 11, color: "#94A3B8", textTransform: "uppercase", letterSpacing: "0.07em", fontWeight: 700 }}>Last Revised</span>
                 <span style={{ fontSize: 13.5, fontWeight: 800, color: daysAgoColor(pr.lastRevised), fontFamily: "'JetBrains Mono', monospace" }}>{daysAgoLabel(pr.lastRevised)}</span>
               </div>
+              <div style={{ paddingTop: 10, borderTop: "1px solid rgba(255,255,255,0.06)" }}>
+                <div style={{ fontSize: 10, color: "#94A3B8", textTransform: "uppercase", letterSpacing: "0.08em", marginBottom: 7, fontWeight: 700 }}>Mistake Tags</div>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  {MISTAKE_PATTERNS.map(({ id, color, bg }) => {
+                    const active = (tags || []).includes(id);
+                    return (
+                      <button
+                        key={id}
+                        onClick={() => setTags(t => t.includes(id) ? t.filter(x => x !== id) : [...t, id])}
+                        style={{
+                          fontSize: 10.5, fontWeight: 700, padding: "4px 8px", borderRadius: 99, cursor: "pointer",
+                          color: active ? color : "#64748B",
+                          background: active ? bg : "rgba(255,255,255,0.03)",
+                          border: `1px solid ${active ? color + "66" : "rgba(255,255,255,0.08)"}`,
+                        }}
+                      >
+                        {active ? "✓ " : "+ "}{id}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
           </Card>
 
@@ -6144,6 +6572,13 @@ function ProblemDetail({ problem, progress, onBack, onUpdate, onActivity, onToas
           onClose={() => setShowJudge(false)}
           problem={problem}
           isSolved={!!pr.judgeAccepted || ["Solved", "Revised"].includes(status)}
+          savedComplexity={pr.complexity || null}
+          onSaveComplexity={(complexity) => onUpdate(problem.id, { complexity })}
+          onLogMistake={(tag) => {
+            if (!tag) return;
+            setTags(prev => prev.includes(tag) ? prev : [...prev, tag]);
+            onUpdate(problem.id, { mistakeTags: [...new Set([...(pr.mistakeTags || []), tag])] });
+          }}
           onMarkSolved={() => {
             const today = todayKey();
             const wasDone = ["Solved", "Revised"].includes(pr.status);
@@ -6747,6 +7182,21 @@ export default function App() {
     navigate("practice");
   };
 
+  const startTagPractice = (tag, problems) => {
+    const qs = (problems || []).slice(0, 10);
+    if (!qs.length) return;
+    setPractice({
+      questionIds: qs.map(q => q.id),
+      completed: {},
+      createdAt: Date.now(),
+      modeLabel: `🎯 Fix: ${tag}`,
+      presetId: "custom",
+      filters: { topic: "Any", diffs: ["Any"], sources: [...STATUS_SOURCES], count: qs.length },
+    });
+    navigate("practice");
+    showToast(`🎯 Practice Sprint launched for "${tag}" (${qs.length} problems)!`, "rgba(167,139,250,0.55)");
+  };
+
   const handleImport = (file) => {
     const reader = new FileReader();
     reader.onload = (e) => {
@@ -7004,7 +7454,7 @@ export default function App() {
             >
               {selected
                 ? <ProblemDetail key={selected.id} problem={selected} progress={progress} onBack={() => setSelected(null)} onUpdate={updateProgress} onActivity={bumpActivityState} onToast={showToast} />
-                : page === "dashboard" ? <Dashboard profile={profile} progress={progress} activity={activity} restores={restores} skippedDays={skippedDays} onSkipToday={skipToday} onUndoSkipToday={undoSkipToday} onRestore={restoreStreak} settings={settings} onSetDailyGoal={setDailyGoal} onNavigate={navigate} onImport={handleImport} onSelectProblem={selectProblem} onQuickPractice={startQuickPractice} />
+                : page === "dashboard" ? <Dashboard profile={profile} progress={progress} activity={activity} restores={restores} skippedDays={skippedDays} onSkipToday={skipToday} onUndoSkipToday={undoSkipToday} onRestore={restoreStreak} settings={settings} onSetDailyGoal={setDailyGoal} onNavigate={navigate} onImport={handleImport} onSelectProblem={selectProblem} onQuickPractice={startQuickPractice} onPracticeTag={startTagPractice} />
                   : page === "roadmap" ? <Roadmap progress={progress} onSelectProblem={selectProblem} />
                     : page === "problems" ? <ProblemList progress={progress} onSelect={selectProblem} />
                       : page === "practice" ? <PracticeMode progress={progress} practice={practice} setPractice={setPractice} onSelectProblem={selectProblem} onToast={showToast} />
