@@ -3715,7 +3715,7 @@ const DEFAULT_JUDGE_CFG = {
   rapidApiKey: "",
   rapidApiHost: "",
   geminiApiKey: "",
-  geminiModel: "gemini-2.5-flash",
+  geminiModel: "auto",
   autoMarkSolved: true,
 };
 const loadJudgeCfg = () => { try { return { ...DEFAULT_JUDGE_CFG, ...(JSON.parse(localStorage.getItem(JUDGE_CFG_LS)) || {}) }; } catch { return { ...DEFAULT_JUDGE_CFG }; } };
@@ -4130,13 +4130,47 @@ const analyzeOfflineCppHint = ({ code, verdict, compileError, input, expected, g
   };
 };
 
+let __geminiModelCache = { keySuffix: "", models: [] };
+
+const discoverGeminiModels = async (apiKey, signal) => {
+  const suffix = apiKey.slice(-8);
+  if (__geminiModelCache.keySuffix === suffix && __geminiModelCache.models.length > 0) {
+    return __geminiModelCache.models;
+  }
+  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`, { signal });
+  if (!res.ok) return [];
+  const data = await res.json();
+  const names = (data?.models || [])
+    .filter(m => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
+    .map(m => String(m.name || "").replace(/^models\//, ""))
+    .filter(n => n && !/embedding|imagen|veo|tts|audio|live|aqa|robotics/i.test(n));
+  const preferred = [
+    "gemini-2.5-flash",
+    "gemini-2.0-flash",
+    "gemini-flash-latest",
+    "gemini-2.5-flash-lite",
+    "gemini-2.0-flash-lite",
+    "gemini-1.5-flash",
+  ];
+  const score = (n) => {
+    const idx = preferred.indexOf(n);
+    if (idx !== -1) return idx;
+    if (/gemini-.*flash/i.test(n)) return 20;
+    if (/gemini-.*pro/i.test(n)) return 40;
+    return 100;
+  };
+  const sorted = [...new Set(names)].sort((a, b) => score(a) - score(b));
+  if (sorted.length) __geminiModelCache = { keySuffix: suffix, models: sorted };
+  return sorted;
+};
+
 const requestAiHint = async ({ cfg, problemName, problemHint, code, verdict, compileError, input, expected, got, level = 1 }) => {
   const key = (cfg?.geminiApiKey || "").trim();
   if (!key) {
     const off = analyzeOfflineCppHint({ code, verdict, compileError, input, expected, got, problemHint });
     return { ...off, needsKey: true };
   }
-  const model = (cfg?.geminiModel || "gemini-2.5-flash").trim();
+  const chosenModel = (cfg?.geminiModel || "auto").trim();
   const numbered = (code || "").split("\n").map((l, i) => `${i + 1}: ${l}`).join("\n");
   const prompt = [
     "You are GeeksforGeeks/LeetCode style C++ AI Hint Mentor. Help the student spot their mistake WITHOUT giving the full solution code.",
@@ -4150,30 +4184,59 @@ const requestAiHint = async ({ cfg, problemName, problemHint, code, verdict, com
   ].filter(Boolean).join("\n\n");
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 18000);
+  const timer = setTimeout(() => controller.abort(), 22000);
   try {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: controller.signal,
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { temperature: 0.3, maxOutputTokens: 320, responseMimeType: "application/json" },
-      }),
-    });
-    if (!res.ok) {
-      const off = analyzeOfflineCppHint({ code, verdict, compileError, input, expected, got, problemHint });
-      return { ...off, apiError: `Gemini HTTP ${res.status} — showing Smart Hint fallback.` };
+    // Build ordered candidate models — auto-discovers live models if selected one 404s!
+    let candidates = [];
+    if (chosenModel && chosenModel !== "auto") candidates.push(chosenModel);
+    const discovered = await discoverGeminiModels(key, controller.signal).catch(() => []);
+    for (const m of discovered) if (!candidates.includes(m)) candidates.push(m);
+    for (const m of ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest", "gemini-2.5-flash-lite"]) {
+      if (!candidates.includes(m)) candidates.push(m);
     }
-    const d = await res.json();
-    const rawText = d?.candidates?.[0]?.content?.parts?.[0]?.text || "";
-    const jsonStr = rawText.replace(/^```(?:json)?\s*/i, "").replace(/```$/, "").trim();
-    const parsed = JSON.parse(jsonStr);
+
+    let lastErr = "No working Gemini model found";
+    let resData = null;
+    let usedModel = "";
+
+    for (const model of candidates.slice(0, 5)) {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: { temperature: 0.3, maxOutputTokens: 900, responseMimeType: "application/json" },
+        }),
+      });
+      if (res.ok) {
+        resData = await res.json();
+        usedModel = model;
+        break;
+      }
+      const errBody = await res.json().catch(() => ({}));
+      const errMsg = errBody?.error?.message || `HTTP ${res.status}`;
+      lastErr = `Gemini HTTP ${res.status}: ${errMsg.slice(0, 90)}`;
+      // Only retry next model on 404 (model not found / deprecated) or 400 model-unsupported
+      if (res.status !== 404 && !(res.status === 400 && /model/i.test(errMsg))) break;
+    }
+
+    if (!resData) {
+      const off = analyzeOfflineCppHint({ code, verdict, compileError, input, expected, got, problemHint });
+      return { ...off, apiError: `${lastErr} — showing Smart Hint fallback.` };
+    }
+
+    const parts = resData?.candidates?.[0]?.content?.parts || [];
+    const rawText = parts.map(p => p.text || "").join("\n").trim();
+    const cleaned = rawText.replace(/^```(?:json)?\s*/i, "").replace(/```$/, "").trim();
+    const objMatch = cleaned.match(/\{[\s\S]*\}/);
+    const parsed = JSON.parse(objMatch ? objMatch[0] : cleaned);
     const maxLine = (code || "").split("\n").length;
     const validLine = Number.isInteger(parsed.line) && parsed.line >= 1 && parsed.line <= maxLine ? parsed.line : null;
     return {
       source: "gemini",
+      model: usedModel,
       line: validLine,
       title: String(parsed.title || "AI Hint"),
       hint: String(parsed.hint || "Check the highlighted section carefully."),
@@ -4181,11 +4244,23 @@ const requestAiHint = async ({ cfg, problemName, problemHint, code, verdict, com
     };
   } catch (err) {
     const off = analyzeOfflineCppHint({ code, verdict, compileError, input, expected, got, problemHint });
-    return { ...off, apiError: err.name === "AbortError" ? "AI timed out — showing Smart Hint." : "AI unavailable — showing Smart Hint." };
+    return { ...off, apiError: err.name === "AbortError" ? "AI timed out — showing Smart Hint." : `AI error (${err.message?.slice(0, 60) || "parse"}) — showing Smart Hint.` };
   } finally {
     clearTimeout(timer);
   }
 };
+
+function renderHintText(text) {
+  if (!text) return null;
+  const parts = String(text).split(/(`[^`]+`)/g);
+  return parts.map((part, i) =>
+    part.startsWith("`") && part.endsWith("`") ? (
+      <code key={i} style={{ padding: "1px 5px", borderRadius: 5, background: "rgba(255,255,255,0.09)", color: "#FDE68A", fontFamily: "'JetBrains Mono', monospace", fontSize: "0.92em", fontWeight: 700 }}>
+        {part.slice(1, -1)}
+      </code>
+    ) : part
+  );
+}
 
 function AiHintBox({ state, onJumpLine, onStronger, onClose, onOpenSettings }) {
   if (!state) return null;
@@ -4219,11 +4294,11 @@ function AiHintBox({ state, onJumpLine, onStronger, onClose, onOpenSettings }) {
         <div style={{ fontSize: 12, color: "#CBD5E1" }}>Checking your code & failing case for the exact mistake…</div>
       ) : data ? (
         <>
-          <div style={{ fontSize: 12.5, fontWeight: 800, color: "#FFFFFF" }}>{data.title}</div>
-          <div style={{ fontSize: 12, color: "#E2E8F0", lineHeight: 1.55 }}>{data.hint}</div>
+          <div style={{ fontSize: 12.5, fontWeight: 800, color: "#FFFFFF" }}>{renderHintText(data.title)}</div>
+          <div style={{ fontSize: 12, color: "#E2E8F0", lineHeight: 1.55 }}>{renderHintText(data.hint)}</div>
           {data.tip && (
             <div style={{ fontSize: 11.5, color: "#C4B5FD", background: "rgba(255,255,255,0.04)", borderRadius: 7, padding: "6px 8px" }}>
-              💡 <b>Tip:</b> {data.tip}
+              💡 <b>Tip:</b> {renderHintText(data.tip)}
             </div>
           )}
           {data.apiError && (
@@ -5350,11 +5425,13 @@ function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, onToa
                     </label>
                     <label style={{ fontSize: 11, color: "#8B949E", display: "flex", flexDirection: "column", gap: 4 }}>
                       AI Model
-                      <select value={cfg.geminiModel || "gemini-2.5-flash"} onChange={e => setCfg(c => ({ ...c, geminiModel: e.target.value }))}
+                      <select value={cfg.geminiModel || "auto"} onChange={e => setCfg(c => ({ ...c, geminiModel: e.target.value }))}
                         style={{ background: "#0D1117", border: "1px solid #30363D", borderRadius: 7, color: "#E6EDF3", fontSize: 12, padding: "6px 9px", outline: "none" }}>
-                        <option value="gemini-2.5-flash">Gemini 2.5 Flash (Fast)</option>
+                        <option value="auto">Auto (Best Available)</option>
+                        <option value="gemini-2.5-flash">Gemini 2.5 Flash</option>
+                        <option value="gemini-2.5-flash-lite">Gemini 2.5 Flash Lite</option>
                         <option value="gemini-2.0-flash">Gemini 2.0 Flash</option>
-                        <option value="gemini-1.5-flash">Gemini 1.5 Flash</option>
+                        <option value="gemini-flash-latest">Gemini Flash Latest</option>
                       </select>
                     </label>
                     <label style={{ flex: "1 1 180px", fontSize: 11, color: "#8B949E", display: "flex", flexDirection: "column", gap: 4 }}>
@@ -5626,11 +5703,11 @@ function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, onToa
 
                           {activeResultItem && (
                             <div style={{ background: "rgba(22,27,34,0.88)", border: `1px solid ${activeResultItem.ok ? "rgba(74,222,128,0.34)" : "rgba(248,113,113,0.38)"}`, borderRadius: 11, padding: 13, display: "flex", flexDirection: "column", gap: 9 }}>
-                              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                                <span style={{ fontSize: 12.5, fontWeight: 800, color: activeResultItem.ok ? "#4ADE80" : "#FCA5A5" }}>
+                              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", minWidth: 0 }}>
+                                <span style={{ fontSize: 12.5, fontWeight: 800, color: activeResultItem.ok ? "#4ADE80" : "#FCA5A5", whiteSpace: "nowrap" }}>
                                   {activeResultItem.ok ? "✓" : "✕"} {activeResultItem.label || `Case ${selectedCaseIdx + 1}`} · {activeResultItem.verdict}
                                 </span>
-                                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", flexShrink: 0 }}>
                                   {!activeResultItem.ok && (
                                     <GlowButton
                                       variant="purple"
@@ -5647,7 +5724,7 @@ function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, onToa
                                       🤖 Why did this fail?
                                     </GlowButton>
                                   )}
-                                  <span style={{ fontSize: 11, color: "#94A3B8", fontFamily: "'JetBrains Mono', monospace" }}>{activeResultItem.timeMs || 0}ms</span>
+                                  <span style={{ fontSize: 11, color: "#94A3B8", fontFamily: "'JetBrains Mono', monospace", whiteSpace: "nowrap" }}>{activeResultItem.timeMs || 0}ms</span>
                                 </div>
                               </div>
                               {!activeResultItem.ok && aiHintState?.key === `case-${selectedCaseIdx}` && (
