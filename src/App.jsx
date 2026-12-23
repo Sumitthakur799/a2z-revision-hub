@@ -3746,12 +3746,14 @@ const normalizeJudgeOutput = (s) =>
     .join("\n")
     .trim();
 
-// Adjust g++ line numbers so errors point directly to the line inside Monaco Editor
+// Adjust g++ / Godbolt / Wandbox line numbers so errors point directly to the line inside Monaco Editor
+const stripAnsi = (s) => (s || "").replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+
 const parseGppDiagnostics = (rawError, lineOffset = 0, userLineCount = 9999) => {
-  const lines = (rawError || "").split(/\r?\n/);
+  const lines = stripAnsi(rawError).split(/\r?\n/);
   const markers = [];
   const prettyLines = lines.map(line => {
-    const m = line.match(/^(?:.*solution\.cpp|.*main\.cpp):(\d+):(\d+):\s*(error|warning|fatal error):\s*(.*)$/i);
+    const m = line.match(/^(?:.*solution\.cpp|.*main\.cpp|.*prog\.cc|<source>):(\d+):(\d+):\s*(error|warning|fatal error):\s*(.*)$/i);
     if (!m) return line;
     const rawLine = Number(m[1]);
     const col = Math.max(1, Number(m[2]));
@@ -3905,14 +3907,130 @@ const runWandboxSingle = async ({ sourceCode, stdin, cppStd = "c++17" }) => {
   }
 };
 
+const buildBatchSource = ({ prelude, userCode, driver, testcases }) => {
+  const driverFn = driver.replace(/\bint\s+main\s*\(\s*\)/, "static int __a2z_driver_main()");
+  const inputsArr = testcases.map(tc => JSON.stringify(tc.input || "")).join(",\n        ");
+  return `${prelude}
+${userCode}
+
+${driverFn}
+
+int main() {
+    vector<string> __inputs = {
+        ${inputsArr}
+    };
+    auto* __origIn = cin.rdbuf();
+    auto* __origOut = cout.rdbuf();
+    for (size_t __i = 0; __i < __inputs.size(); __i++) {
+        istringstream __in(__inputs[__i]);
+        ostringstream __out;
+        cin.clear();
+        cout.clear();
+        cin.rdbuf(__in.rdbuf());
+        cout.rdbuf(__out.rdbuf());
+        __a2z_driver_main();
+        cout.flush();
+        cin.rdbuf(__origIn);
+        cout.rdbuf(__origOut);
+        cout << "<<<A2Z_START_" << __i << ">>>\\n" << __out.str() << "\\n<<<A2Z_END_" << __i << ">>>\\n";
+    }
+    return 0;
+}
+`;
+};
+
+const parseBatchOutputs = (raw, count) => {
+  const s = raw || "";
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    const startTag = `<<<A2Z_START_${i}>>>`;
+    const endTag = `<<<A2Z_END_${i}>>>`;
+    const a = s.indexOf(startTag);
+    const b = a === -1 ? -1 : s.indexOf(endTag, a + startTag.length);
+    if (a === -1 || b === -1) out.push(null);
+    else out.push(s.slice(a + startTag.length, b).replace(/^\r?\n/, "").replace(/\r?\n$/, ""));
+  }
+  return out;
+};
+
+const runGodboltSingle = async ({ sourceCode, stdin, cppStd = "c++17" }) => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 25000);
+  const start = Date.now();
+  const stdFlag = ["c++14", "c++17", "c++20"].includes(cppStd) ? cppStd : "c++17";
+  try {
+    const res = await fetch("https://godbolt.org/api/compiler/g141/compile", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Accept": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify({
+        source: sourceCode,
+        options: {
+          userArguments: `-std=${stdFlag} -O2`,
+          executeParameters: { args: [], stdin: stdin || "" },
+          compilerOptions: { executorRequest: true },
+          filters: { execute: true },
+        },
+      }),
+    });
+    const wallMs = Date.now() - start;
+    if (!res.ok) {
+      return { statusId: -1, statusLabel: `Cloud HTTP ${res.status}`, error: `Godbolt returned HTTP ${res.status}.` };
+    }
+    const d = await res.json();
+    const joinLines = (arr) => Array.isArray(arr) ? arr.map(x => x.text ?? "").join("\n") : "";
+    if (d?.buildResult && d.buildResult.code !== 0) {
+      return {
+        statusId: 6,
+        statusLabel: "Compilation Error",
+        compileOutput: stripAnsi(joinLines(d.buildResult.stderr) || joinLines(d.buildResult.stdout) || "Compilation failed"),
+        stdout: "",
+        stderr: "",
+        timeMs: wallMs,
+      };
+    }
+    const stdout = joinLines(d?.stdout);
+    const stderr = stripAnsi(joinLines(d?.stderr));
+    const exitCode = Number(d?.code ?? 0);
+    const timeMs = Number(d?.execTime) || wallMs;
+    if (exitCode !== 0 && d?.didExecute !== false) {
+      return {
+        statusId: exitCode === 124 ? 5 : 11,
+        statusLabel: exitCode === 124 ? "Time Limit Exceeded" : `Runtime Error (exit ${exitCode})`,
+        stdout,
+        stderr: stderr || (exitCode === 124 ? "Execution timed out." : ""),
+        compileOutput: "",
+        timeMs,
+      };
+    }
+    return { statusId: 3, statusLabel: "Accepted", stdout, stderr, compileOutput: "", timeMs };
+  } catch (err) {
+    return {
+      statusId: -1,
+      statusLabel: err.name === "AbortError" ? "Timeout" : "Network Error",
+      error: "Could not reach Godbolt cloud compiler.",
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
 const runCloudSingle = async ({ sourceCode, stdin, cfg }) => {
-  // If user explicitly chose Judge0 or provided a RapidAPI key, try Judge0 first
   if (cfg.engine === "judge0" || cfg.rapidApiKey?.trim()) {
     const j = await runJudge0Single({ sourceCode, stdin, cfg });
     if (j.statusId !== -1) return j;
+    const g = await runGodboltSingle({ sourceCode, stdin, cppStd: cfg.cppStd });
+    if (g.statusId !== -1) return g;
     return runWandboxSingle({ sourceCode, stdin, cppStd: cfg.cppStd });
   }
-  // Default free static-site cloud engine: Wandbox (CORS *, zero key!) with Judge0 fallback
+  if (cfg.engine === "wandbox") {
+    const w = await runWandboxSingle({ sourceCode, stdin, cppStd: cfg.cppStd });
+    if (w.statusId !== -1) return w;
+    return runGodboltSingle({ sourceCode, stdin, cppStd: cfg.cppStd });
+  }
+  // Default fast cloud engine: Godbolt GCC 14.1 (~2-3s, CORS *, zero key!) -> Wandbox -> Judge0
+  const g = await runGodboltSingle({ sourceCode, stdin, cppStd: cfg.cppStd });
+  if (g.statusId !== -1) return g;
   const w = await runWandboxSingle({ sourceCode, stdin, cppStd: cfg.cppStd });
   if (w.statusId !== -1) return w;
   return runJudge0Single({ sourceCode, stdin, cfg });
@@ -4764,27 +4882,36 @@ function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, onToa
           return { ...tc, verdict: ok ? "Accepted" : "Wrong Answer", ok, got: r.stdout || "", error: r.stderr || "", timeMs: r.timeMs || 0 };
         });
       } else {
-        setStatusMsg(`Cloud g++: running ${cases.length} testcase${cases.length === 1 ? "" : "s"} in parallel…`);
-        const outs = await Promise.all(cases.map(tc => runCloudSingle({ sourceCode, stdin: tc.input, cfg })));
-        const compErr = outs.find(o => o.statusId === 6);
-        if (compErr) {
-          const diag = parseGppDiagnostics(compErr.compileOutput || compErr.stderr, preludeOffset, lineCount);
+        setStatusMsg(`Cloud g++: compiling once & running all ${cases.length} testcase${cases.length === 1 ? "" : "s"}…`);
+        const batchSource = buildBatchSource({ prelude: CPP_PRELUDE, userCode: code, driver: spec.driver, testcases: cases });
+        const out = await runCloudSingle({ sourceCode: batchSource, stdin: "", cfg });
+        compileMs = out.timeMs || 0;
+        if (out.statusId === 6) {
+          const diag = parseGppDiagnostics(out.compileOutput || out.stderr, preludeOffset, lineCount);
           applyMarkers(diag.markers);
-          setResults({ mode, items: [], compileError: diag.formatted, compileMs: 0, allPassed: false, passed: 0, total: cases.length, maxTime: 0 });
+          setResults({ mode, items: [], compileError: diag.formatted, compileMs, allPassed: false, passed: 0, total: cases.length, maxTime: 0 });
           onToast?.("✕ Compilation Error — check red underline in editor!", "rgba(248,81,73,0.55)");
           return;
         }
-        items = cases.map((tc, i) => {
-          const out = outs[i] || { statusId: -1, statusLabel: "Error", error: "No response" };
-          if (out.statusId === -1) {
-            return { ...tc, verdict: out.statusLabel, ok: false, got: "", error: out.error, timeMs: 0 };
-          }
-          if (out.statusId !== 3) {
-            return { ...tc, verdict: out.statusLabel, ok: false, got: out.stdout || "", error: out.stderr || out.message || "", timeMs: out.timeMs || 0 };
-          }
-          const ok = normalizeJudgeOutput(out.stdout) === normalizeJudgeOutput(tc.expected);
-          return { ...tc, verdict: ok ? "Accepted" : "Wrong Answer", ok, got: out.stdout || "", error: "", timeMs: out.timeMs || 0 };
-        });
+        if (out.statusId === -1 || out.statusId !== 3) {
+          items = cases.map(tc => ({
+            ...tc,
+            verdict: out.statusLabel || "Runtime Error",
+            ok: false,
+            got: "",
+            error: out.error || out.stderr || "",
+            timeMs: compileMs,
+          }));
+        } else {
+          const parsed = parseBatchOutputs(out.stdout, cases.length);
+          items = cases.map((tc, i) => {
+            if (parsed[i] === null) {
+              return { ...tc, verdict: "Runtime Error", ok: false, got: "", error: out.stderr || "Output marker missing (check for crash/infinite loop/exit(0)).", timeMs: compileMs };
+            }
+            const ok = normalizeJudgeOutput(parsed[i]) === normalizeJudgeOutput(tc.expected);
+            return { ...tc, verdict: ok ? "Accepted" : "Wrong Answer", ok, got: parsed[i], error: "", timeMs: compileMs };
+          });
+        }
       }
 
       const passed = items.filter(x => x.ok).length;
@@ -4898,8 +5025,9 @@ function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, onToa
                       Compiler Engine
                       <select value={cfg.engine} onChange={e => setCfg(c => ({ ...c, engine: e.target.value }))}
                         style={{ background: "#0D1117", border: "1px solid #30363D", borderRadius: 7, color: "#E6EDF3", fontSize: 12, padding: "6px 9px", outline: "none" }}>
-                        <option value="auto">Auto (Local g++ → Wandbox Cloud)</option>
+                        <option value="auto">Auto (Local g++ → Godbolt Cloud)</option>
                         <option value="local">Local g++ only</option>
+                        <option value="godbolt">Godbolt Cloud g++ (Fast, Free)</option>
                         <option value="wandbox">Wandbox Cloud g++ (Free)</option>
                         <option value="judge0">Judge0 Cloud only</option>
                       </select>
@@ -4917,7 +5045,7 @@ function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, onToa
                     </label>
                     {localHealth.checked && (
                       <div style={{ width: "100%", fontSize: 11, color: localHealth.ok ? "#4ADE80" : "#FCD34D", fontFamily: "'JetBrains Mono', monospace" }}>
-                        {localHealth.ok ? `Connected to ${localHealth.compiler}` : "Local compiler not detected — using Wandbox Cloud g++ (free, no key needed)."}
+                        {localHealth.ok ? `Connected to ${localHealth.compiler}` : "Local compiler not detected — using Godbolt GCC 14.1 (compile-once batch, free, no key needed)."}
                       </div>
                     )}
                   </div>
