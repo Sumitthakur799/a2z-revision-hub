@@ -3729,7 +3729,7 @@ const utf8ToBase64 = (str) => {
 const base64ToUtf8 = (b64) => {
   if (!b64) return "";
   try {
-    const bin = atob(b64);
+    const bin = atob(String(b64).replace(/\s+/g, ""));
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
     return new TextDecoder().decode(bytes);
@@ -3828,6 +3828,94 @@ const runJudge0Single = async ({ sourceCode, stdin, cfg }) => {
   } finally {
     clearTimeout(timer);
   }
+};
+
+const runWandboxSingle = async ({ sourceCode, stdin, cppStd = "c++17" }) => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 25000);
+  const start = Date.now();
+  try {
+    const res = await fetch("https://wandbox.org/api/compile.json", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify({
+        compiler: "gcc-head",
+        options: ["c++14", "c++17", "c++20"].includes(cppStd) ? cppStd : "c++17",
+        code: sourceCode,
+        stdin: stdin || "",
+      }),
+    });
+    const timeMs = Date.now() - start;
+    if (!res.ok) {
+      return {
+        statusId: -1,
+        statusLabel: `Cloud HTTP ${res.status}`,
+        error: `Wandbox returned HTTP ${res.status}.`,
+      };
+    }
+    const d = await res.json();
+    if (d?.compiler_error && d.compiler_error.trim()) {
+      return {
+        statusId: 6,
+        statusLabel: "Compilation Error",
+        compileOutput: d.compiler_error,
+        stdout: "",
+        stderr: d.compiler_output || "",
+        timeMs,
+      };
+    }
+    if (d?.signal) {
+      return {
+        statusId: 11,
+        statusLabel: `Runtime Error (${d.signal})`,
+        stdout: d.program_output || "",
+        stderr: d.program_error || d.signal,
+        compileOutput: "",
+        timeMs,
+      };
+    }
+    const exitCode = Number(d?.status ?? 0);
+    if (exitCode !== 0) {
+      return {
+        statusId: 11,
+        statusLabel: `Runtime Error (exit ${exitCode})`,
+        stdout: d.program_output || "",
+        stderr: d.program_error || "",
+        compileOutput: "",
+        timeMs,
+      };
+    }
+    return {
+      statusId: 3,
+      statusLabel: "Accepted",
+      stdout: d.program_output || "",
+      stderr: d.program_error || "",
+      compileOutput: "",
+      timeMs,
+    };
+  } catch (err) {
+    return {
+      statusId: -1,
+      statusLabel: err.name === "AbortError" ? "Timeout" : "Network Error",
+      error: "Could not reach Wandbox cloud compiler.",
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+const runCloudSingle = async ({ sourceCode, stdin, cfg }) => {
+  // If user explicitly chose Judge0 or provided a RapidAPI key, try Judge0 first
+  if (cfg.engine === "judge0" || cfg.rapidApiKey?.trim()) {
+    const j = await runJudge0Single({ sourceCode, stdin, cfg });
+    if (j.statusId !== -1) return j;
+    return runWandboxSingle({ sourceCode, stdin, cppStd: cfg.cppStd });
+  }
+  // Default free static-site cloud engine: Wandbox (CORS *, zero key!) with Judge0 fallback
+  const w = await runWandboxSingle({ sourceCode, stdin, cppStd: cfg.cppStd });
+  if (w.statusId !== -1) return w;
+  return runJudge0Single({ sourceCode, stdin, cfg });
 };
 
 // All 40 Step 3 (Arrays) Judge0 C++ problem definitions.
@@ -4573,7 +4661,7 @@ function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, onToa
     setRunAction("custom");
     setShowLeftPane(true);
     setActiveTab("custom");
-    setStatusMsg(useLocal ? "Compiling with local g++…" : "Running on Judge0 cloud…");
+    setStatusMsg(useLocal ? "Compiling with local g++…" : "Running on Cloud g++…");
 
     const sourceCode = editorMode === "judge"
       ? CPP_PRELUDE + "\n" + code + "\n\n" + spec.driver
@@ -4600,7 +4688,7 @@ function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, onToa
           timeMs: d.time ? Math.round(parseFloat(d.time) * 1000) : 0,
         };
       } else {
-        out = await runJudge0Single({ sourceCode, stdin: customInput, cfg });
+        out = await runCloudSingle({ sourceCode, stdin: customInput, cfg });
       }
 
       if (out.statusId === 6) {
@@ -4676,31 +4764,27 @@ function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, onToa
           return { ...tc, verdict: ok ? "Accepted" : "Wrong Answer", ok, got: r.stdout || "", error: r.stderr || "", timeMs: r.timeMs || 0 };
         });
       } else {
-        for (let i = 0; i < cases.length; i++) {
-          const tc = cases[i];
-          setStatusMsg(`Judge0 Cloud: running ${tc.label || `Case ${i + 1}`} (${i + 1}/${cases.length})…`);
-          const out = await runJudge0Single({ sourceCode, stdin: tc.input, cfg });
-          if (out.statusId === 6) {
-            const diag = parseGppDiagnostics(out.compileOutput || out.stderr, preludeOffset, lineCount);
-            applyMarkers(diag.markers);
-            setResults({ mode, items: [], compileError: diag.formatted, compileMs: 0, allPassed: false, passed: 0, total: cases.length, maxTime: 0 });
-            onToast?.("✕ Compilation Error — check output panel.", "rgba(248,81,73,0.55)");
-            return;
-          }
+        setStatusMsg(`Cloud g++: running ${cases.length} testcase${cases.length === 1 ? "" : "s"} in parallel…`);
+        const outs = await Promise.all(cases.map(tc => runCloudSingle({ sourceCode, stdin: tc.input, cfg })));
+        const compErr = outs.find(o => o.statusId === 6);
+        if (compErr) {
+          const diag = parseGppDiagnostics(compErr.compileOutput || compErr.stderr, preludeOffset, lineCount);
+          applyMarkers(diag.markers);
+          setResults({ mode, items: [], compileError: diag.formatted, compileMs: 0, allPassed: false, passed: 0, total: cases.length, maxTime: 0 });
+          onToast?.("✕ Compilation Error — check red underline in editor!", "rgba(248,81,73,0.55)");
+          return;
+        }
+        items = cases.map((tc, i) => {
+          const out = outs[i] || { statusId: -1, statusLabel: "Error", error: "No response" };
           if (out.statusId === -1) {
-            items.push({ ...tc, verdict: out.statusLabel, ok: false, got: "", error: out.error, timeMs: 0 });
-            setResults({ mode, items: [...items], compileError: null, compileMs: 0, allPassed: false, passed: items.filter(x => x.ok).length, total: cases.length, maxTime: 0 });
-            onToast?.(`⚠ ${out.statusLabel}`, "rgba(251,191,36,0.55)");
-            return;
+            return { ...tc, verdict: out.statusLabel, ok: false, got: "", error: out.error, timeMs: 0 };
           }
           if (out.statusId !== 3) {
-            items.push({ ...tc, verdict: out.statusLabel, ok: false, got: out.stdout || "", error: out.stderr || out.message || "", timeMs: out.timeMs || 0 });
-          } else {
-            const ok = normalizeJudgeOutput(out.stdout) === normalizeJudgeOutput(tc.expected);
-            items.push({ ...tc, verdict: ok ? "Accepted" : "Wrong Answer", ok, got: out.stdout || "", error: "", timeMs: out.timeMs || 0 });
+            return { ...tc, verdict: out.statusLabel, ok: false, got: out.stdout || "", error: out.stderr || out.message || "", timeMs: out.timeMs || 0 };
           }
-          setResults({ mode, items: [...items], compileError: null, compileMs: 0, allPassed: false, passed: items.filter(x => x.ok).length, total: cases.length, maxTime: Math.max(...items.map(x => x.timeMs || 0), 0) });
-        }
+          const ok = normalizeJudgeOutput(out.stdout) === normalizeJudgeOutput(tc.expected);
+          return { ...tc, verdict: ok ? "Accepted" : "Wrong Answer", ok, got: out.stdout || "", error: "", timeMs: out.timeMs || 0 };
+        });
       }
 
       const passed = items.filter(x => x.ok).length;
@@ -4771,7 +4855,7 @@ function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, onToa
               <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
                 <div style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "4px 10px", borderRadius: 99, fontSize: 10.5, fontWeight: 800, color: useLocal ? "#4ADE80" : "#67E8F9", background: useLocal ? "rgba(63,185,80,0.16)" : "rgba(34,211,238,0.16)", border: `1px solid ${useLocal ? "rgba(74,222,128,0.45)" : "rgba(34,211,238,0.45)"}`, letterSpacing: "0.05em", whiteSpace: "nowrap", flexShrink: 0 }}>
                   <span style={{ width: 6, height: 6, borderRadius: "50%", background: useLocal ? "#4ADE80" : "#67E8F9", boxShadow: useLocal ? "0 0 8px #4ADE80" : "0 0 8px #67E8F9" }} />
-                  {useLocal ? "LOCAL g++" : "CLOUD JUDGE0"}
+                  {useLocal ? "LOCAL g++" : cfg.engine === "judge0" ? "CLOUD JUDGE0" : "CLOUD g++"}
                 </div>
                 <div style={{ minWidth: 0, display: "flex", alignItems: "center", gap: 8 }}>
                   <span style={{ fontSize: 14, fontWeight: 800, color: "#FFFFFF", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{problem.name}</span>
@@ -4814,8 +4898,9 @@ function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, onToa
                       Compiler Engine
                       <select value={cfg.engine} onChange={e => setCfg(c => ({ ...c, engine: e.target.value }))}
                         style={{ background: "#0D1117", border: "1px solid #30363D", borderRadius: 7, color: "#E6EDF3", fontSize: 12, padding: "6px 9px", outline: "none" }}>
-                        <option value="auto">Auto (Local g++ first)</option>
+                        <option value="auto">Auto (Local g++ → Wandbox Cloud)</option>
                         <option value="local">Local g++ only</option>
+                        <option value="wandbox">Wandbox Cloud g++ (Free)</option>
                         <option value="judge0">Judge0 Cloud only</option>
                       </select>
                     </label>
@@ -4832,7 +4917,7 @@ function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, onToa
                     </label>
                     {localHealth.checked && (
                       <div style={{ width: "100%", fontSize: 11, color: localHealth.ok ? "#4ADE80" : "#FCD34D", fontFamily: "'JetBrains Mono', monospace" }}>
-                        {localHealth.ok ? `Connected to ${localHealth.compiler}` : "Local compiler not detected — using Cloud Judge0 fallback."}
+                        {localHealth.ok ? `Connected to ${localHealth.compiler}` : "Local compiler not detected — using Wandbox Cloud g++ (free, no key needed)."}
                       </div>
                     )}
                   </div>
