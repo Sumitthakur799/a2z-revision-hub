@@ -83,7 +83,7 @@ function localCppJudgePlugin() {
             // 1. Compile with g++
             const comp = await runProcess(
               gpp,
-              [`-std=${allowedStd}`, "-O2", "-pipe", cppPath, "-o", exePath],
+              [`-std=${allowedStd}`, "-O0", "-pipe", cppPath, "-o", exePath],
               { timeout: 15000, cwd: tmpDir }
             );
             if (!comp.ok) {
@@ -184,7 +184,7 @@ function localCppJudgePlugin() {
             const compStart = Date.now();
             const comp = await runProcess(
               gpp,
-              [`-std=${allowedStd}`, "-O2", "-pipe", cppPath, "-o", exePath],
+              [`-std=${allowedStd}`, "-O0", "-pipe", cppPath, "-o", exePath],
               { timeout: 15000, cwd: tmpDir }
             );
             const compileMs = Date.now() - compStart;

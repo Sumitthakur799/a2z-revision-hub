@@ -3966,7 +3966,7 @@ const runGodboltSingle = async ({ sourceCode, stdin, cppStd = "c++17" }) => {
       body: JSON.stringify({
         source: sourceCode,
         options: {
-          userArguments: `-std=${stdFlag} -O2`,
+          userArguments: `-std=${stdFlag} -O0`,
           executeParameters: { args: [], stdin: stdin || "" },
           compilerOptions: { executorRequest: true },
           filters: { execute: true },
@@ -4046,7 +4046,35 @@ const runCloudSingle = async ({ sourceCode, stdin, cfg }) => {
 //     testcases: [{ input, expected, hidden?, label? }, ...]
 //   }
 
-const CPP_PRELUDE = `#include <bits/stdc++.h>
+const CPP_PRELUDE = `#include <iostream>
+#include <vector>
+#include <string>
+#include <algorithm>
+#include <map>
+#include <unordered_map>
+#include <set>
+#include <unordered_set>
+#include <queue>
+#include <stack>
+#include <deque>
+#include <numeric>
+#include <climits>
+#include <limits>
+#include <cmath>
+#include <sstream>
+#include <functional>
+#include <bitset>
+#include <tuple>
+#include <iomanip>
+#include <cctype>
+#include <cstring>
+#include <array>
+#include <list>
+#include <utility>
+#include <cstdint>
+#include <iterator>
+#include <memory>
+#include <cassert>
 using namespace std;
 
 struct ListNode {
@@ -4689,6 +4717,7 @@ function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, onToa
 
   const monacoRef = useRef(null);
   const editorInstRef = useRef(null);
+  const lastBatchCacheRef = useRef(null); // { key, items, compileMs } for instant 0ms Submit after Run!
   const actionRef = useRef(null);
 
   const activeCode = editorMode === "judge" ? code : freeCode;
@@ -4838,7 +4867,30 @@ function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, onToa
       return;
     }
 
-    const cases = mode === "sample" ? spec.testcases.filter(tc => !tc.hidden) : spec.testcases;
+    const allCases = spec.testcases;
+    const cases = mode === "sample" ? allCases.filter(tc => !tc.hidden) : allCases;
+    const cacheKey = `${problem.id}::${cfg.cppStd}::${cfg.engine}::${code}`;
+
+    // Instant 0ms Submit when Sample already compiled & cached ALL testcases for this exact code!
+    if (mode === "submit" && lastBatchCacheRef.current?.key === cacheKey && lastBatchCacheRef.current.items.length === allCases.length) {
+      const items = lastBatchCacheRef.current.items;
+      const passed = items.filter(x => x.ok).length;
+      const allPassed = passed === items.length;
+      const maxTime = Math.max(...items.map(x => x.timeMs || 0), 0);
+      const firstFail = items.findIndex(x => !x.ok);
+      setShowLeftPane(true);
+      setActiveTab("results");
+      setSelectedCaseIdx(firstFail >= 0 ? firstFail : 0);
+      setResults({ mode, items, compileError: null, compileMs: 0, allPassed, passed, total: items.length, maxTime });
+      if (allPassed) {
+        onMarkSolved?.();
+        onToast?.(`⚡ Instant Accepted! ${passed}/${items.length} passed (cached) — marked Solved!`, "rgba(63,185,80,0.65)");
+      } else {
+        onToast?.(`✕ ${passed}/${items.length} passed — inspect Case ${firstFail + 1}.`, "rgba(248,81,73,0.55)");
+      }
+      return;
+    }
+
     const sourceCode = CPP_PRELUDE + "\n" + code + "\n\n" + spec.driver;
     const lineCount = code.split("\n").length;
 
@@ -4851,15 +4903,15 @@ function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, onToa
     setResults({ mode, items: [], compileError: null, compileMs: 0, allPassed: false, passed: 0, total: cases.length, maxTime: 0 });
 
     try {
-      let items = [];
+      let allItems = [];
       let compileMs = 0;
 
       if (useLocal) {
-        setStatusMsg(`Compiling once (${cfg.cppStd.toUpperCase()}) & running ${cases.length} tests…`);
+        setStatusMsg(`Compiling (${cfg.cppStd.toUpperCase()}) & running ${allCases.length} tests…`);
         const res = await fetch("/api/judge", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ sourceCode, testcases: cases, cppStd: cfg.cppStd }),
+          body: JSON.stringify({ sourceCode, testcases: allCases, cppStd: cfg.cppStd }),
         });
         const data = await res.json();
         compileMs = data.compileMs || 0;
@@ -4873,7 +4925,7 @@ function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, onToa
           return;
         }
 
-        items = cases.map((tc, i) => {
+        allItems = allCases.map((tc, i) => {
           const r = data.results[i] || {};
           if (r.statusId !== 3) {
             return { ...tc, verdict: r.statusLabel || "Runtime Error", ok: false, got: r.stdout || "", error: r.stderr || "", timeMs: r.timeMs || 0 };
@@ -4882,8 +4934,8 @@ function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, onToa
           return { ...tc, verdict: ok ? "Accepted" : "Wrong Answer", ok, got: r.stdout || "", error: r.stderr || "", timeMs: r.timeMs || 0 };
         });
       } else {
-        setStatusMsg(`Cloud g++: compiling once & running all ${cases.length} testcase${cases.length === 1 ? "" : "s"}…`);
-        const batchSource = buildBatchSource({ prelude: CPP_PRELUDE, userCode: code, driver: spec.driver, testcases: cases });
+        setStatusMsg(`Cloud g++: compiling once & running ${allCases.length} tests…`);
+        const batchSource = buildBatchSource({ prelude: CPP_PRELUDE, userCode: code, driver: spec.driver, testcases: allCases });
         const out = await runCloudSingle({ sourceCode: batchSource, stdin: "", cfg });
         compileMs = out.timeMs || 0;
         if (out.statusId === 6) {
@@ -4894,7 +4946,7 @@ function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, onToa
           return;
         }
         if (out.statusId === -1 || out.statusId !== 3) {
-          items = cases.map(tc => ({
+          allItems = allCases.map(tc => ({
             ...tc,
             verdict: out.statusLabel || "Runtime Error",
             ok: false,
@@ -4903,8 +4955,8 @@ function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, onToa
             timeMs: compileMs,
           }));
         } else {
-          const parsed = parseBatchOutputs(out.stdout, cases.length);
-          items = cases.map((tc, i) => {
+          const parsed = parseBatchOutputs(out.stdout, allCases.length);
+          allItems = allCases.map((tc, i) => {
             if (parsed[i] === null) {
               return { ...tc, verdict: "Runtime Error", ok: false, got: "", error: out.stderr || "Output marker missing (check for crash/infinite loop/exit(0)).", timeMs: compileMs };
             }
@@ -4913,6 +4965,13 @@ function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, onToa
           });
         }
       }
+
+      // Cache full 4-test result so Submit right after Run is 0ms instant!
+      if (allItems.every(it => !it.verdict?.startsWith("Cloud HTTP") && it.verdict !== "Timeout" && it.verdict !== "Network Error")) {
+        lastBatchCacheRef.current = { key: cacheKey, items: allItems, compileMs };
+      }
+
+      const items = mode === "sample" ? allItems.filter(tc => !tc.hidden) : allItems;
 
       const passed = items.filter(x => x.ok).length;
       const allPassed = passed === cases.length;
