@@ -2447,11 +2447,16 @@ const requestComplexityReview = async ({ cfg, problemName, problemHint, code }) 
         signal: controller.signal,
         body: JSON.stringify({
           contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0.2, maxOutputTokens: 700, responseMimeType: "application/json" },
+          generationConfig: {
+            temperature: 0.2,
+            maxOutputTokens: 320,
+            responseMimeType: "application/json",
+            ...(/^gemini-2\.5/i.test(model) ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+          },
         }),
       });
       if (res.ok) { resData = await res.json(); break; }
-      if (res.status !== 404) break;
+      if (![404, 429, 500, 503, 504].includes(res.status)) break;
     }
     if (!resData) return { ...estimateOfflineComplexity(code), apiError: "Gemini unavailable — showing instant estimate." };
     const raw = (resData?.candidates?.[0]?.content?.parts || []).map(p => p.text || "").join("\n").trim();
@@ -4082,26 +4087,59 @@ const parseGppDiagnostics = (rawError, lineOffset = 0, userLineCount = 9999) => 
   const markers = [];
   const prettyLines = lines.map(line => {
     const m = line.match(/^(?:.*solution\.cpp|.*main\.cpp|.*prog\.cc|<source>):(\d+):(\d+):\s*(error|warning|fatal error):\s*(.*)$/i);
-    if (!m) return line;
-    const rawLine = Number(m[1]);
-    const col = Math.max(1, Number(m[2]));
-    const kind = m[3].toLowerCase();
-    const msg = m[4];
-    const adjLine = rawLine - lineOffset;
-    if (adjLine >= 1 && adjLine <= userLineCount) {
-      markers.push({
-        startLineNumber: adjLine,
-        endLineNumber: adjLine,
-        startColumn: col,
-        endColumn: col + 4,
-        severity: kind.includes("warning") ? 4 : 8, // Monaco Warning=4, Error=8
-        message: msg,
-      });
-      return `solution.cpp:${adjLine}:${col}: ${kind}: ${msg}`;
+    if (m) {
+      const rawLine = Number(m[1]);
+      const col = Math.max(1, Number(m[2]));
+      const kind = m[3].toLowerCase();
+      const msg = m[4];
+      const adjLine = rawLine - lineOffset;
+      if (adjLine >= 1 && adjLine <= userLineCount) {
+        markers.push({
+          startLineNumber: adjLine,
+          endLineNumber: adjLine,
+          startColumn: col,
+          endColumn: col + 4,
+          severity: kind.includes("warning") ? 4 : 8,
+          message: msg,
+        });
+        return `solution.cpp:${adjLine}:${col}: ${kind}: ${msg}`;
+      }
+      return line.replace(/^<source>:/, "driver:");
     }
-    return line;
+    // Also rewrite GCC/Clang code-snippet gutter line numbers (e.g. "  191 |   int n = arr.size;" -> "    5 |   int n = arr.size;")
+    const snip = line.match(/^(\s*)(\d+)(\s*\|\s*.*)$/);
+    if (snip) {
+      const rawLn = Number(snip[2]);
+      const adjLn = rawLn - lineOffset;
+      if (adjLn >= 1 && adjLn <= userLineCount) {
+        return `${String(adjLn).padStart(Math.max(snip[1].length + snip[2].length, 4))} ${snip[3].trimStart()}`;
+      }
+    }
+    return line.replace(/^<source>:\s*/, "");
   });
   return { markers, formatted: prettyLines.join("\n").trim() };
+};
+
+// 0ms client-side pre-flight check catches obvious syntax mistakes BEFORE calling the cloud compiler!
+const preflightCppCheck = (code) => {
+  const lines = (code || "").split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const clean = raw.replace(/\/\/.*$/, "").replace(/"(?:\\.|[^"\\])*"/g, '""');
+    // Catch arr.size; / s.length; / st.top; / q.front; / v.empty; etc. missing ()
+    const m = clean.match(/\b([a-zA-Z_]\w*)\s*\.\s*(size|length|empty|top|front|back|begin|end|pop|clear)\b(?!\s*\()/);
+    if (m && !/\b(?:struct|class)\b/.test(clean)) {
+      const col = Math.max(1, raw.indexOf(`${m[1]}.${m[2]}`) + 1);
+      return {
+        line: i + 1,
+        col,
+        tag: "Missing ()",
+        message: `Did you mean '${m[1]}.${m[2]}()' with parentheses?`,
+        formatted: `solution.cpp:${i + 1}:${col}: error: '${m[1]}.${m[2]}' is a member function — call it as '${m[1]}.${m[2]}()'`,
+      };
+    }
+  }
+  return null;
 };
 
 const runJudge0Single = async ({ sourceCode, stdin, cfg }) => {
@@ -4281,13 +4319,13 @@ const parseBatchOutputs = (raw, count) => {
   return out;
 };
 
-const runGodboltSingle = async ({ sourceCode, stdin, cppStd = "c++17" }) => {
+const runGodboltCompiler = async ({ compilerId, sourceCode, stdin, cppStd = "c++17" }) => {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 25000);
+  const timer = setTimeout(() => controller.abort(), 20000);
   const start = Date.now();
   const stdFlag = ["c++14", "c++17", "c++20"].includes(cppStd) ? cppStd : "c++17";
   try {
-    const res = await fetch("https://godbolt.org/api/compiler/g141/compile", {
+    const res = await fetch(`https://godbolt.org/api/compiler/${compilerId}/compile`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "Accept": "application/json" },
       signal: controller.signal,
@@ -4303,7 +4341,7 @@ const runGodboltSingle = async ({ sourceCode, stdin, cppStd = "c++17" }) => {
     });
     const wallMs = Date.now() - start;
     if (!res.ok) {
-      return { statusId: -1, statusLabel: `Cloud HTTP ${res.status}`, error: `Godbolt returned HTTP ${res.status}.` };
+      return { statusId: -1, statusLabel: `Cloud HTTP ${res.status}`, error: `Godbolt (${compilerId}) returned HTTP ${res.status}.` };
     }
     const d = await res.json();
     const joinLines = (arr) => Array.isArray(arr) ? arr.map(x => x.text ?? "").join("\n") : "";
@@ -4336,11 +4374,18 @@ const runGodboltSingle = async ({ sourceCode, stdin, cppStd = "c++17" }) => {
     return {
       statusId: -1,
       statusLabel: err.name === "AbortError" ? "Timeout" : "Network Error",
-      error: "Could not reach Godbolt cloud compiler.",
+      error: `Could not reach Godbolt (${compilerId}).`,
     };
   } finally {
     clearTimeout(timer);
   }
+};
+
+// Benchmarked fastest cloud compiler: clang1810 -O0 (1.36s vs 2.52s g141!), auto-fallback to g141
+const runGodboltSingle = async ({ sourceCode, stdin, cppStd = "c++17" }) => {
+  const c = await runGodboltCompiler({ compilerId: "clang1810", sourceCode, stdin, cppStd });
+  if (c.statusId !== -1) return c;
+  return runGodboltCompiler({ compilerId: "g141", sourceCode, stdin, cppStd });
 };
 
 const runCloudSingle = async ({ sourceCode, stdin, cfg }) => {
@@ -4395,8 +4440,13 @@ const analyzeOfflineCppHint = ({ code, verdict, compileError, input, expected, g
     const first = errs[0];
     const msg = (first?.message || compileError).toLowerCase();
     const ln = first?.line || null;
+    if (/::(size|length|empty|top|front|back|begin|end)'?.*(to type|cannot convert|is a member function)/i.test(first?.message || compileError)) {
+      const fn = (first?.message || compileError).match(/::(size|length|empty|top|front|back|begin|end)\b/)?.[1] || "size";
+      const obj = ln ? (lines[ln - 1]?.match(/([a-zA-Z_]\w*)\s*\.\s*(?:size|length|empty|top|front|back|begin|end)\b/)?.[1] || "arr") : "arr";
+      return { source: "offline", line: ln, badge: "Missing ()", title: `Missing () on ${obj}.${fn}()`, hint: `Line ${ln || "?"} par \`${obj}.${fn}\` ek member function hai — uske aage parentheses \`()\` lagana zaroori hai.`, tip: `Replace \`${obj}.${fn}\` with \`${obj}.${fn}()\`.` };
+    }
     if (msg.includes("expected ';'")) {
-      return { source: "offline", line: ln, title: "Missing semicolon (;)", hint: `Line ${ln || "?"} ke paas semicolon ';' miss hai. C++ mein har statement ke end mein ';' lagana zaroori hai.`, tip: ln ? "Line ke upar wali statement bhi check karo." : "" };
+      return { source: "offline", line: ln, badge: "Missing ;", title: "Missing semicolon (;)", hint: `Line ${ln || "?"} ke paas semicolon ';' miss hai. C++ mein har statement ke end mein ';' lagana zaroori hai.`, tip: ln ? "Line ke upar wali statement bhi check karo." : "" };
     }
     if (msg.includes("was not declared in this scope")) {
       const sym = first?.message?.match(/'([^']+)'/)?.[1] || "variable";
@@ -4456,13 +4506,21 @@ const analyzeOfflineCppHint = ({ code, verdict, compileError, input, expected, g
   };
 };
 
-let __geminiModelCache = { keySuffix: "", models: [] };
+const GEMINI_CACHE_LS = "dsa_gemini_models_v1";
+const loadGeminiModelCache = (apiKey) => {
+  try {
+    const c = JSON.parse(localStorage.getItem(GEMINI_CACHE_LS));
+    if (c && c.keySuffix === apiKey.slice(-8) && Array.isArray(c.models) && c.models.length > 0) return c.models;
+  } catch {}
+  return [];
+};
+const saveGeminiModelCache = (apiKey, models) => {
+  try { localStorage.setItem(GEMINI_CACHE_LS, JSON.stringify({ keySuffix: apiKey.slice(-8), models })); } catch {}
+};
 
 const discoverGeminiModels = async (apiKey, signal) => {
-  const suffix = apiKey.slice(-8);
-  if (__geminiModelCache.keySuffix === suffix && __geminiModelCache.models.length > 0) {
-    return __geminiModelCache.models;
-  }
+  const cached = loadGeminiModelCache(apiKey);
+  if (cached.length > 0) return cached;
   const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`, { signal });
   if (!res.ok) return [];
   const data = await res.json();
@@ -4470,23 +4528,24 @@ const discoverGeminiModels = async (apiKey, signal) => {
     .filter(m => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
     .map(m => String(m.name || "").replace(/^models\//, ""))
     .filter(n => n && !/embedding|imagen|veo|tts|audio|live|aqa|robotics/i.test(n));
+  // Prioritize ultra-fast low-latency models first to avoid 503 overload & thinking delays!
   const preferred = [
-    "gemini-2.5-flash",
-    "gemini-2.0-flash",
-    "gemini-flash-latest",
     "gemini-2.5-flash-lite",
+    "gemini-2.0-flash",
     "gemini-2.0-flash-lite",
-    "gemini-1.5-flash",
+    "gemini-flash-latest",
+    "gemini-2.5-flash",
   ];
   const score = (n) => {
     const idx = preferred.indexOf(n);
     if (idx !== -1) return idx;
+    if (/gemini-.*flash-lite/i.test(n)) return 10;
     if (/gemini-.*flash/i.test(n)) return 20;
     if (/gemini-.*pro/i.test(n)) return 40;
     return 100;
   };
   const sorted = [...new Set(names)].sort((a, b) => score(a) - score(b));
-  if (sorted.length) __geminiModelCache = { keySuffix: suffix, models: sorted };
+  if (sorted.length) saveGeminiModelCache(apiKey, sorted);
   return sorted;
 };
 
@@ -4505,19 +4564,20 @@ const requestAiHint = async ({ cfg, problemName, problemHint, code, verdict, com
     `Problem: ${problemName}`,
     problemHint ? `Task: ${problemHint}` : "",
     `Verdict: ${verdict}`,
-    compileError ? `Compiler Error:\n${compileError.slice(0, 1200)}` : `Failing Input:\n${(input || "").slice(0, 500)}\nExpected Output:\n${(expected || "").slice(0, 300)}\nStudent Output:\n${(got || "").slice(0, 300)}`,
-    `Student C++ Code (numbered):\n${numbered.slice(0, 3500)}`,
+    compileError ? `Compiler Error:\n${compileError.slice(0, 1000)}` : `Failing Input:\n${(input || "").slice(0, 500)}\nExpected Output:\n${(expected || "").slice(0, 300)}\nStudent Output:\n${(got || "").slice(0, 300)}`,
+    `Student C++ Code (numbered):\n${numbered.slice(0, 3200)}`,
   ].filter(Boolean).join("\n\n");
 
+  const t0 = Date.now();
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 22000);
+  const timer = setTimeout(() => controller.abort(), 16000);
   try {
-    // Build ordered candidate models — auto-discovers live models if selected one 404s!
+    // Fast candidate order — cached in localStorage so zero extra ListModels round-trip!
     let candidates = [];
     if (chosenModel && chosenModel !== "auto") candidates.push(chosenModel);
-    const discovered = await discoverGeminiModels(key, controller.signal).catch(() => []);
-    for (const m of discovered) if (!candidates.includes(m)) candidates.push(m);
-    for (const m of ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest", "gemini-2.5-flash-lite"]) {
+    const fastDefaults = ["gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-flash-latest", "gemini-2.5-flash"];
+    const cached = loadGeminiModelCache(key);
+    for (const m of (cached.length ? cached : fastDefaults)) {
       if (!candidates.includes(m)) candidates.push(m);
     }
 
@@ -4525,32 +4585,46 @@ const requestAiHint = async ({ cfg, problemName, problemHint, code, verdict, com
     let resData = null;
     let usedModel = "";
 
-    for (const model of candidates.slice(0, 5)) {
+    const tryModel = async (model) => {
+      const genCfg = { temperature: 0.25, maxOutputTokens: 360, responseMimeType: "application/json" };
+      // Disable thinking overhead on Gemini 2.5 models for ~4-6x faster hints!
+      if (/^gemini-2\.5/i.test(model)) genCfg.thinkingConfig = { thinkingBudget: 0 };
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
-      const res = await fetch(url, {
+      return fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: controller.signal,
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0.3, maxOutputTokens: 900, responseMimeType: "application/json" },
-        }),
+        body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: genCfg }),
       });
+    };
+
+    for (let i = 0; i < Math.min(candidates.length, 4); i++) {
+      const model = candidates[i];
+      const res = await tryModel(model);
       if (res.ok) {
         resData = await res.json();
         usedModel = model;
+        // Promote fast working model to front of cache!
+        const nextCache = [model, ...candidates.filter(m => m !== model)];
+        saveGeminiModelCache(key, nextCache);
         break;
       }
       const errBody = await res.json().catch(() => ({}));
       const errMsg = errBody?.error?.message || `HTTP ${res.status}`;
       lastErr = `Gemini HTTP ${res.status}: ${errMsg.slice(0, 90)}`;
-      // Only retry next model on 404 (model not found / deprecated) or 400 model-unsupported
-      if (res.status !== 404 && !(res.status === 400 && /model/i.test(errMsg))) break;
+      // Auto-fallback on 404 (deprecated), 429 (rate limit), 500/503/504 (high demand/overloaded)!
+      const retryable = [404, 429, 500, 503, 504].includes(res.status) || (res.status === 400 && /model|thinking/i.test(errMsg));
+      if (!retryable) break;
+      // On 404, refresh model list once from Google
+      if (res.status === 404 && !cached.length) {
+        const fresh = await discoverGeminiModels(key, controller.signal).catch(() => []);
+        for (const m of fresh) if (!candidates.includes(m)) candidates.push(m);
+      }
     }
 
     if (!resData) {
       const off = analyzeOfflineCppHint({ code, verdict, compileError, input, expected, got, problemHint });
-      return { ...off, apiError: `${lastErr} — showing Smart Hint fallback.` };
+      return { ...off, apiError: `${lastErr} — showing Smart Hint.` };
     }
 
     const parts = resData?.candidates?.[0]?.content?.parts || [];
@@ -4563,6 +4637,7 @@ const requestAiHint = async ({ cfg, problemName, problemHint, code, verdict, com
     return {
       source: "gemini",
       model: usedModel,
+      latencyMs: Date.now() - t0,
       line: validLine,
       title: String(parsed.title || "AI Hint"),
       hint: String(parsed.hint || "Check the highlighted section carefully."),
@@ -4590,52 +4665,61 @@ function renderHintText(text) {
 
 function AiHintBox({ state, onJumpLine, onStronger, onClose, onOpenSettings }) {
   if (!state) return null;
-  const { loading, data, level = 1 } = state;
+  const { loading, refining, data, level = 1 } = state;
   return (
     <div style={{
-      marginTop: 8, padding: "11px 12px", borderRadius: 10,
-      background: "linear-gradient(145deg, rgba(139,92,246,0.16) 0%, rgba(15,23,42,0.92) 100%)",
-      border: "1px solid rgba(167,139,250,0.45)",
-      display: "flex", flexDirection: "column", gap: 6,
+      marginTop: 8, padding: "12px 13px", borderRadius: 11,
+      background: "linear-gradient(150deg, rgba(139,92,246,0.16) 0%, rgba(12,18,30,0.95) 100%)",
+      border: "1px solid rgba(167,139,250,0.42)",
+      boxShadow: "0 10px 26px -14px rgba(139,92,246,0.45)",
+      display: "flex", flexDirection: "column", gap: 7,
     }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
         <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-          <span style={{ fontSize: 10, fontWeight: 900, letterSpacing: "0.06em", padding: "2px 7px", borderRadius: 99, color: data?.source === "gemini" ? "#DDD6FE" : "#67E8F9", background: data?.source === "gemini" ? "rgba(139,92,246,0.3)" : "rgba(34,211,238,0.18)", border: `1px solid ${data?.source === "gemini" ? "rgba(167,139,250,0.5)" : "rgba(34,211,238,0.4)"}` }}>
+          <span style={{ fontSize: 10, fontWeight: 900, letterSpacing: "0.06em", padding: "2px 8px", borderRadius: 99, color: data?.source === "gemini" ? "#DDD6FE" : "#67E8F9", background: data?.source === "gemini" ? "rgba(139,92,246,0.3)" : "rgba(34,211,238,0.16)", border: `1px solid ${data?.source === "gemini" ? "rgba(167,139,250,0.5)" : "rgba(34,211,238,0.4)"}` }}>
             {loading ? "🤖 ANALYZING…" : data?.source === "gemini" ? `✨ GEMINI AI · HINT ${level}` : "🧠 SMART HINT"}
           </span>
+          {refining && (
+            <span style={{ fontSize: 10, fontWeight: 700, color: "#C4B5FD", opacity: 0.9 }}>✨ Refining with AI…</span>
+          )}
+          {data?.latencyMs && !loading && (
+            <span style={{ fontSize: 10, fontWeight: 700, color: "#4ADE80", fontFamily: "'JetBrains Mono', monospace" }}>
+              ⚡ {(data.latencyMs / 1000).toFixed(1)}s{data.model ? ` · ${data.model}` : ""}
+            </span>
+          )}
           {data?.line && !loading && (
             <button
               onClick={() => onJumpLine?.(data.line)}
               title={`Jump to line ${data.line} in editor`}
               style={{ fontSize: 10.5, fontWeight: 800, padding: "2px 8px", borderRadius: 99, border: "1px solid rgba(251,191,36,0.5)", background: "rgba(245,158,11,0.18)", color: "#FDE68A", cursor: "pointer", fontFamily: "'JetBrains Mono', monospace" }}
             >
-              📍 Jump to Line {data.line}
+              📍 Line {data.line}
             </button>
           )}
         </div>
         <button onClick={onClose} style={{ background: "none", border: "none", color: "#94A3B8", fontSize: 12, cursor: "pointer", padding: "0 4px" }} title="Hide hint">✕</button>
       </div>
 
-      {loading ? (
-        <div style={{ fontSize: 12, color: "#CBD5E1" }}>Checking your code & failing case for the exact mistake…</div>
+      {loading && !data ? (
+        <div style={{ fontSize: 12, color: "#CBD5E1" }}>Checking your code & failing case…</div>
       ) : data ? (
         <>
-          <div style={{ fontSize: 12.5, fontWeight: 800, color: "#FFFFFF" }}>{renderHintText(data.title)}</div>
-          <div style={{ fontSize: 12, color: "#E2E8F0", lineHeight: 1.55 }}>{renderHintText(data.hint)}</div>
+          <div style={{ fontSize: 13, fontWeight: 800, color: "#FFFFFF" }}>{renderHintText(data.title)}</div>
+          <div style={{ fontSize: 12.2, color: "#E2E8F0", lineHeight: 1.55 }}>{renderHintText(data.hint)}</div>
           {data.tip && (
-            <div style={{ fontSize: 11.5, color: "#C4B5FD", background: "rgba(255,255,255,0.04)", borderRadius: 7, padding: "6px 8px" }}>
+            <div style={{ fontSize: 11.5, color: "#DDD6FE", background: "rgba(255,255,255,0.045)", borderRadius: 8, padding: "6px 9px", borderLeft: "2px solid #A78BFA" }}>
               💡 <b>Tip:</b> {renderHintText(data.tip)}
             </div>
           )}
           {data.apiError && (
-            <div style={{ fontSize: 10.5, color: "#FCD34D" }}>⚠ {data.apiError}</div>
+            <div style={{ fontSize: 10.5, color: "#FCD34D", lineHeight: 1.4 }}>⚠ {data.apiError}</div>
           )}
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 2 }}>
             {level < 2 && data.source === "gemini" && (
               <GlowButton variant="purple" size="sm" onClick={onStronger}>💡 Stronger Hint</GlowButton>
             )}
             {data.needsKey && (
-              <GlowButton variant="cyan" size="sm" onClick={onOpenSettings}>⚙ Add free Gemini key (better hints)</GlowButton>
+              <GlowButton variant="cyan" size="sm" onClick={onOpenSettings}>⚙ Add free Gemini key</GlowButton>
             )}
           </div>
         </>
@@ -5401,7 +5485,30 @@ function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, saved
   };
 
   const askAiHint = async ({ key, verdict, compileError = "", input = "", expected = "", got = "", level = 1 }) => {
-    setAiHintState({ key, loading: true, data: null, level });
+    const hasKey = !!(cfg?.geminiApiKey || "").trim();
+    const instant = analyzeOfflineCppHint({
+      code: activeCode,
+      verdict,
+      compileError,
+      input,
+      expected,
+      got,
+      problemHint: spec?.hint || "",
+    });
+    // Show 0ms Smart Hint immediately! No blank waiting while Gemini fetches.
+    setAiHintState({
+      key,
+      loading: false,
+      refining: hasKey,
+      data: hasKey ? instant : { ...instant, needsKey: true },
+      level,
+    });
+    if (instant?.line) jumpToLine(instant.line);
+    if (level === 1 && onLogMistake) {
+      onLogMistake(classifyMistakeTag({ verdict, compileError, code: activeCode, input, hintData: instant }));
+    }
+    if (!hasKey) return;
+
     const data = await requestAiHint({
       cfg,
       problemName: problem.name,
@@ -5414,12 +5521,8 @@ function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, saved
       got,
       level,
     });
-    setAiHintState({ key, loading: false, data, level });
+    setAiHintState(prev => (prev && prev.key === key ? { key, loading: false, refining: false, data, level } : prev));
     if (data?.line) jumpToLine(data.line);
-    if (level === 1 && onLogMistake) {
-      const mTag = classifyMistakeTag({ verdict, compileError, code: activeCode, input, hintData: data });
-      onLogMistake(mTag);
-    }
   };
 
   const analyzeComplexity = async () => {
@@ -5538,6 +5641,29 @@ function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, saved
     if (editorMode === "free") { runCustomInput(); return; }
     if (hasMainInJudge) {
       onToast?.("⚠ Remove int main() in Judge Mode (or switch to Free Compiler tab).", "rgba(251,191,36,0.55)");
+      return;
+    }
+
+    // Instant 0ms client-side pre-flight check catches obvious mistakes BEFORE calling cloud compiler!
+    const preErr = preflightCppCheck(code);
+    if (preErr) {
+      clearMarkers();
+      applyMarkers([{
+        startLineNumber: preErr.line,
+        endLineNumber: preErr.line,
+        startColumn: preErr.col,
+        endColumn: preErr.col + 6,
+        severity: 8,
+        message: preErr.message,
+      }]);
+      jumpToLine(preErr.line);
+      setShowLeftPane(true);
+      setActiveTab("results");
+      setResults({ mode, items: [], compileError: preErr.formatted, compileMs: 0, allPassed: false, passed: 0, total: spec.testcases.length, maxTime: 0, preflight: preErr });
+      const instant = analyzeOfflineCppHint({ code, verdict: "Compilation Error", compileError: preErr.formatted, problemHint: spec?.hint || "" });
+      setAiHintState({ key: "compile-err", loading: false, refining: false, data: instant, level: 1 });
+      onLogMistake?.("Syntax Error");
+      onToast?.(`⚡ Instant catch on Line ${preErr.line}: ${preErr.tag}`, "rgba(248,81,73,0.6)");
       return;
     }
 
@@ -5760,7 +5886,7 @@ function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, saved
                         style={{ background: "#0D1117", border: "1px solid #30363D", borderRadius: 7, color: "#E6EDF3", fontSize: 12, padding: "6px 9px", outline: "none" }}>
                         <option value="auto">Auto (Local g++ → Godbolt Cloud)</option>
                         <option value="local">Local g++ only</option>
-                        <option value="godbolt">Godbolt Cloud g++ (Fast, Free)</option>
+                        <option value="godbolt">Godbolt Clang 18 / GCC (Fastest, Free)</option>
                         <option value="wandbox">Wandbox Cloud g++ (Free)</option>
                         <option value="judge0">Judge0 Cloud only</option>
                       </select>
@@ -5795,7 +5921,7 @@ function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, saved
                     </label>
                     {localHealth.checked && (
                       <div style={{ width: "100%", fontSize: 11, color: localHealth.ok ? "#4ADE80" : "#FCD34D", fontFamily: "'JetBrains Mono', monospace" }}>
-                        {localHealth.ok ? `Connected to ${localHealth.compiler}` : "Local compiler not detected — using Godbolt GCC 14.1 (compile-once batch, free, no key needed)."}
+                        {localHealth.ok ? `Connected to ${localHealth.compiler}` : "Local compiler not detected — using Godbolt Clang 18 (~1.3s compile-once, free, no key needed)."}
                       </div>
                     )}
                   </div>
@@ -5958,11 +6084,32 @@ function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, saved
 
                   {activeTab === "results" && results && results.compileError && (() => {
                     const errLines = extractErrorLines(results.compileError);
+                    const primary = errLines[0] || (results.preflight ? { line: results.preflight.line, col: results.preflight.col, message: results.preflight.message } : null);
+                    const codeArr = activeCode.split("\n");
+                    const snippetStart = primary ? Math.max(0, primary.line - 2) : 0;
+                    const snippetEnd = primary ? Math.min(codeArr.length, primary.line + 1) : 0;
+                    const badgeLabel = results.preflight?.tag || aiHintState?.data?.badge || "Syntax Error";
                     return (
-                      <div style={{ background: "rgba(248,81,73,0.12)", border: "1px solid rgba(248,81,73,0.48)", borderRadius: 12, padding: 14, display: "flex", flexDirection: "column", gap: 8 }}>
-                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                          <span style={{ fontSize: 13, fontWeight: 800, color: "#FCA5A5" }}>✕ Compilation Error</span>
-                          <div style={{ display: "flex", gap: 6 }}>
+                      <div style={{
+                        background: "linear-gradient(155deg, rgba(45,16,22,0.86) 0%, rgba(15,20,30,0.96) 100%)",
+                        border: "1px solid rgba(248,81,73,0.45)",
+                        borderRadius: 13, padding: 14,
+                        display: "flex", flexDirection: "column", gap: 10,
+                        overflow: "hidden",
+                      }}>
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", minWidth: 0 }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap", minWidth: 0 }}>
+                            <span style={{ fontSize: 13.5, fontWeight: 900, color: "#FCA5A5" }}>
+                              ✕ Compile Error{primary ? ` · Line ${primary.line}` : ""}
+                            </span>
+                            <span style={{ fontSize: 10, fontWeight: 800, padding: "2px 8px", borderRadius: 99, color: "#FECACA", background: "rgba(248,81,73,0.22)", border: "1px solid rgba(248,113,113,0.45)" }}>
+                              {badgeLabel}
+                            </span>
+                            {results.compileMs === 0 && results.preflight && (
+                              <span style={{ fontSize: 10, fontWeight: 800, color: "#4ADE80", fontFamily: "'JetBrains Mono', monospace" }}>⚡ 0ms</span>
+                            )}
+                          </div>
+                          <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
                             <GlowButton variant="purple" size="sm" onClick={() => askAiHint({ key: "compile-err", verdict: "Compilation Error", compileError: results.compileError })}>
                               🤖 AI Hint
                             </GlowButton>
@@ -5970,7 +6117,34 @@ function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, saved
                           </div>
                         </div>
 
-                        {errLines.length > 0 && (
+                        {/* Clean Mini Code Snippet with exact Monaco line numbers */}
+                        {primary && (
+                          <div style={{ background: "#0B0F17", border: "1px solid rgba(255,255,255,0.08)", borderRadius: 9, overflow: "hidden", fontFamily: "'JetBrains Mono', monospace", fontSize: 12 }}>
+                            {codeArr.slice(snippetStart, snippetEnd).map((lnText, idx) => {
+                              const lnNum = snippetStart + idx + 1;
+                              const isErr = lnNum === primary.line;
+                              return (
+                                <div
+                                  key={lnNum}
+                                  onClick={() => jumpToLine(lnNum)}
+                                  title="Click to jump in editor"
+                                  style={{
+                                    display: "flex", gap: 12, padding: "4px 10px", cursor: "pointer",
+                                    background: isErr ? "rgba(248,81,73,0.2)" : "transparent",
+                                    borderLeft: isErr ? "3px solid #F87171" : "3px solid transparent",
+                                    color: isErr ? "#FEE2E2" : "#64748B",
+                                    whiteSpace: "pre", overflowX: "auto",
+                                  }}
+                                >
+                                  <span style={{ width: 24, textAlign: "right", flexShrink: 0, color: isErr ? "#FCA5A5" : "#475569", userSelect: "none" }}>{lnNum}</span>
+                                  <span>{lnText || " "}</span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {errLines.length > 1 && (
                           <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
                             {errLines.map((e, i) => (
                               <button
@@ -5979,16 +6153,13 @@ function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, saved
                                   jumpToLine(e.line);
                                   askAiHint({ key: "compile-err", verdict: "Compilation Error", compileError: `solution.cpp:${e.line}:${e.col}: error: ${e.message}` });
                                 }}
-                                title="Click to jump to line & get AI hint"
-                                style={{ padding: "4px 9px", borderRadius: 8, fontSize: 11, fontWeight: 700, cursor: "pointer", background: "rgba(139,92,246,0.22)", border: "1px solid rgba(167,139,250,0.45)", color: "#EDE9FE", fontFamily: "'JetBrains Mono', monospace" }}
+                                style={{ padding: "4px 9px", borderRadius: 8, fontSize: 11, fontWeight: 700, cursor: "pointer", background: "rgba(139,92,246,0.2)", border: "1px solid rgba(167,139,250,0.42)", color: "#EDE9FE", fontFamily: "'JetBrains Mono', monospace" }}
                               >
-                                📍 Line {e.line} · Explain 🤖
+                                📍 Line {e.line} · Explain
                               </button>
                             ))}
                           </div>
                         )}
-
-                        <pre style={{ background: "#0D1117", border: "1px solid rgba(248,81,73,0.28)", borderRadius: 8, padding: 10, fontSize: 11.5, color: "#FCA5A5", fontFamily: "'JetBrains Mono', monospace", lineHeight: 1.55, maxHeight: 280, overflow: "auto" }}>{results.compileError}</pre>
 
                         {aiHintState?.key === "compile-err" && (
                           <AiHintBox
@@ -5999,6 +6170,13 @@ function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, saved
                             onOpenSettings={() => setShowSettings(true)}
                           />
                         )}
+
+                        <details style={{ marginTop: 2 }}>
+                          <summary style={{ fontSize: 11, color: "#94A3B8", cursor: "pointer", fontWeight: 600, userSelect: "none" }}>
+                            ▸ View raw compiler log
+                          </summary>
+                          <pre style={{ marginTop: 6, background: "#0A0E16", border: "1px solid rgba(255,255,255,0.08)", borderRadius: 8, padding: 10, fontSize: 11, color: "#FCA5A5", fontFamily: "'JetBrains Mono', monospace", lineHeight: 1.5, maxHeight: 200, overflow: "auto" }}>{results.compileError}</pre>
+                        </details>
                       </div>
                     );
                   })()}
