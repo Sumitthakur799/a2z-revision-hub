@@ -2371,108 +2371,440 @@ const classifyMistakeTag = ({ verdict, compileError, code, input, hintData }) =>
   return "Logic Bug";
 };
 
-const estimateOfflineComplexity = (code) => {
-  const c = (code || "").replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
-  const loops = [...c.matchAll(/\b(?:for|while)\s*\(/g)].length;
-  const hasSort = /\bsort\s*\(/.test(c);
-  const hasNested = /\b(?:for|while)\s*\([^{;]*\)\s*\{[^}]*\b(?:for|while)\s*\(/.test(c);
-  const hasMid = /\bmid\b/.test(c) && /\bwhile\s*\(/.test(c) && loops <= 2;
-  const hasHashOrVec = /\b(?:unordered_map|unordered_set|map|set|stack|queue|priority_queue|vector)\s*</.test(c.replace(/^\s*class\s+Solution[\s\S]*?public:\s*[^\{]+/, ""));
-  const hasDp = /\bdp\b/.test(c);
+const COMPLEXITY_TIER_META = {
+  brute: {
+    label: "BRUTE FORCE",
+    shortLabel: "Brute",
+    icon: "🐢",
+    color: "#FCA5A5",
+    bg: "rgba(248,81,73,0.18)",
+    border: "rgba(248,113,113,0.48)",
+    cardBorder: "rgba(248,113,113,0.45)",
+    toastBorder: "rgba(248,113,113,0.55)",
+  },
+  better: {
+    label: "BETTER",
+    shortLabel: "Better",
+    icon: "⚡",
+    color: "#FDE68A",
+    bg: "rgba(245,158,11,0.18)",
+    border: "rgba(251,191,36,0.48)",
+    cardBorder: "rgba(251,191,36,0.45)",
+    toastBorder: "rgba(251,191,36,0.55)",
+  },
+  optimal: {
+    label: "OPTIMAL",
+    shortLabel: "Optimal",
+    icon: "🏆",
+    color: "#4ADE80",
+    bg: "rgba(63,185,80,0.18)",
+    border: "rgba(74,222,128,0.48)",
+    cardBorder: "rgba(74,222,128,0.42)",
+    toastBorder: "rgba(74,222,128,0.55)",
+  },
+};
 
+const getComplexityTier = (cx) => {
+  if (!cx) return "optimal";
+  if (cx.tier === "brute" || cx.tier === "better" || cx.tier === "optimal") return cx.tier;
+  return cx.verdict === "improvable" ? "better" : "optimal";
+};
+
+const OPTIMAL_COMPLEXITY_MAP = {
+  38: { time: "O(n)", space: "O(1)", approach: "Single Pass", hint: "Track `mx = arr[0]` in one loop — no sorting or extra array needed." },
+  39: { time: "O(n)", space: "O(1)", approach: "Single Pass", hint: "Maintain `largest` and `secondLargest` together in one pass instead of sorting or two arrays." },
+  40: { time: "O(n)", space: "O(1)", approach: "Single Pass", hint: "Check adjacent pairs `arr[i] > arr[(i + 1) % n]` in one pass — no extra copy needed." },
+  41: { time: "O(n)", space: "O(1)", approach: "Two Pointers", extraSpaceTier: "brute", hint: "Can you optimize using **Two Pointers**? Keep slow pointer `i` for unique elements and scan with `j` — no `set` or extra `vector` needed!" },
+  42: { time: "O(n)", space: "O(1)", approach: "In-place Shift", extraSpaceTier: "brute", hint: "Store `first = arr[0]`, shift elements left by 1 in-place, and put `first` at `arr[n - 1]` — zero extra array!" },
+  43: { time: "O(n)", space: "O(1)", approach: "Reversal Algorithm", extraSpaceTier: "brute", hint: "Can you avoid the `temp` array? Use the **Reversal Algorithm**: reverse `[0..k-1]`, `[k..n-1]`, then `[0..n-1]` for `O(1)` space!" },
+  44: { time: "O(n)", space: "O(1)", approach: "Two Pointers", extraSpaceTier: "brute", hint: "Can you optimize this to `O(1)` extra space using **Two Pointers**? Place `j` at the first `0`, scan with `i`, and whenever `nums[i] != 0` call `swap(nums[i], nums[j++])` — single pass, no `temp` vector!" },
+  45: { time: "O(n)", space: "O(1)", approach: "Single Pass", hint: "Return the index immediately on match in a single scan with `O(1)` space." },
+  46: { time: "O(n+m)", space: "O(1)", approach: "Two Pointers", returnsContainer: true, hint: "Since both arrays are sorted, use **Two Pointers** (`i`, `j`) instead of a `set`/`map` to build the result without the `O((n+m) log(n+m))` sort factor." },
+  47: { time: "O(n)", space: "O(1)", approach: "XOR / Gauss Sum", extraSpaceTier: "better", hint: "Can you drop the hash array/set? Use **XOR** (`0..n ^ nums[i]`) or **Sum formula** `n*(n+1)/2 - sum` for `O(n)` time and `O(1)` space!" },
+  48: { time: "O(n)", space: "O(1)", approach: "Running Streak", hint: "Track `cur` and `best` counters in one pass — no extra array needed." },
+  49: { time: "O(n)", space: "O(1)", approach: "XOR", extraSpaceTier: "better", hint: "Can you remove the hash map? XOR all elements (`x ^ x == 0`) to isolate the single element in `O(n)` time and `O(1)` space!" },
+  50: { time: "O(n)", space: "O(1)", approach: "Sliding Window", extraSpaceTier: "better", hint: "Since all values are positive, try **Sliding Window / Two Pointers** (`left`, `right`) to avoid `O(n)` prefix map space!" },
+  51: { time: "O(n)", space: "O(n)", approach: "Prefix Sum + HashMap", returnsContainer: false, allowExtraSpace: true, hint: "Negatives break sliding window — optimal is **Prefix Sum + `unordered_map`** (store only the first occurrence of each prefix sum)." },
+  52: { time: "O(n)", space: "O(n)", approach: "HashMap Lookup", allowExtraSpace: true, returnsContainer: true, hint: "Store seen values in an `unordered_map` and check `target - nums[i]` in `O(1)` average time instead of `O(n²)` nested loops." },
+  53: { time: "O(n)", space: "O(1)", approach: "Dutch National Flag", extraSpaceTier: "brute", hint: "Can you sort `0, 1, 2` in one pass with `O(1)` space? Use **Dutch National Flag (3 pointers: `low`, `mid`, `high`)**!" },
+  54: { time: "O(n)", space: "O(1)", approach: "Moore's Voting", extraSpaceTier: "better", hint: "Can you optimize from `O(n)` map space to `O(1)`? Use **Moore's Voting Algorithm** (`candidate` + `count`)!" },
+  55: { time: "O(n)", space: "O(1)", approach: "Kadane's Algorithm", hint: "Use **Kadane's Algorithm**: keep `cur = max(nums[i], cur + nums[i])` and update `best` in a single `O(1)`-space pass." },
+  56: { time: "O(n)", space: "O(1)", approach: "Kadane's with Indices", returnsContainer: true, hint: "Track `start`, `ansStart`, and `ansEnd` inside Kadane's single pass — no nested loops or prefix array needed." },
+  57: { time: "O(n)", space: "O(1)", approach: "Greedy Min-So-Far", hint: "Track running `minPrice` and `maxProfit` in one pass — `O(n)` time, `O(1)` space." },
+  58: { time: "O(n)", space: "O(n)", approach: "Even/Odd Placement", returnsContainer: true, allowExtraSpace: true, hint: "Build the answer in one pass using `posIdx = 0` and `negIdx = 1` advancing by `2`." },
+  59: { time: "O(n)", space: "O(1)", approach: "Pivot + Swap + Reverse", extraSpaceTier: "brute", hint: "Find the rightmost dip `nums[i] < nums[i+1]`, swap with next greater from the right, then reverse the suffix — `O(n)` / `O(1)`!" },
+  60: { time: "O(n)", space: "O(1)", approach: "Right-to-Left Max", returnsContainer: true, hint: "Scan right-to-left keeping `maxRight` so every leader is found in `O(n)` instead of `O(n²)`!" },
+  61: { time: "O(n)", space: "O(n)", approach: "HashSet Sequence Start", allowExtraSpace: true, hint: "Insert into `unordered_set` and only expand when `x - 1` is absent — drops `O(n log n)` sorting to `O(n)`!" },
+  62: { time: "O(n·m)", space: "O(1)", approach: "In-place First Row/Col Markers", extraSpaceTier: "better", hint: "Can you drop the `row`/`col` marker vectors to `O(1)` space? Reuse row `0` and col `0` plus one `col0` flag!" },
+  63: { time: "O(n²)", space: "O(1)", approach: "Transpose + Reverse Rows", extraSpaceTier: "brute", hint: "Can you rotate in-place with `O(1)` extra space? **Transpose** the matrix, then **reverse each row** — no extra matrix needed!" },
+  64: { time: "O(n·m)", space: "O(1)", approach: "4-Boundary Simulation", returnsContainer: true, hint: "Shrink `top`, `bottom`, `left`, `right` boundaries in-place — no `visited` matrix needed!" },
+  65: { time: "O(n)", space: "O(n)", approach: "Prefix Sum + HashMap", allowExtraSpace: true, hint: "Count occurrences of `prefixSum - k` using an `unordered_map` to reduce `O(n²)` nested loops to `O(n)`!" },
+  66: { time: "O(n²)", space: "O(1)", approach: "Row-by-Row DP", returnsContainer: true, hint: "Compute each row directly from the previous row (or `C(n, r)` iteratively) in `O(n²)` total work." },
+  67: { time: "O(n)", space: "O(1)", approach: "Extended Moore's Voting", returnsContainer: true, extraSpaceTier: "better", hint: "Track **2 candidates** and **2 counts** (Extended Moore's Voting) to eliminate the `unordered_map` space!" },
+  68: { time: "O(n²)", space: "O(1)", approach: "Sort + Two Pointers", returnsContainer: true, hint: "Sort once and fix `i`, then use **Two Pointers** (`l`, `r`) while skipping duplicates — drops `O(n³)` and avoids a `set`!" },
+  69: { time: "O(n³)", space: "O(1)", approach: "Sort + Two Pointers", returnsContainer: true, hint: "Sort, fix `i` and `j`, then use **Two Pointers** (`l`, `r`) with duplicate skipping and `long long` sum!" },
+  70: { time: "O(n)", space: "O(n)", approach: "Prefix Sum + HashMap", allowExtraSpace: true, hint: "Store the first index of each prefix sum in an `unordered_map` to jump from `O(n²)` to `O(n)`." },
+  71: { time: "O(n)", space: "O(n)", approach: "Prefix XOR + HashMap", allowExtraSpace: true, hint: "Maintain running `xr` and add `freq[xr ^ k]` from an `unordered_map` for `O(n)` time." },
+  72: { time: "O(n log n)", space: "O(1)", approach: "Sort + Single Merge Pass", returnsContainer: true, hint: "Sort intervals by start time and merge overlapping ends in one pass." },
+  73: { time: "O(n+m)", space: "O(1)", approach: "Backward Three Pointers / Gap", extraSpaceTier: "better", hint: "Merge from the back (`i`, `j`, `k`) or use the **Gap Method** to achieve `O(1)` extra space!" },
+  74: { time: "O(n)", space: "O(1)", approach: "Math Equations / XOR", extraSpaceTier: "better", hint: "Can you avoid the frequency array? Use **Sum & Sum-of-Squares** equations (with `long long`) or **XOR** for `O(1)` space!" },
+  75: { time: "O(n log n)", space: "O(n)", approach: "Merge Sort Count", allowExtraSpace: true, hint: "Count cross-inversions during the **Merge Sort** merge step to drop `O(n²)` down to `O(n log n)`." },
+  76: { time: "O(n log n)", space: "O(n)", approach: "Merge Sort Two-Pointer Count", allowExtraSpace: true, hint: "Count `nums[i] > 2LL * nums[j]` with a separate two-pointer sweep before merging in **Merge Sort**." },
+  77: { time: "O(n)", space: "O(1)", approach: "Prefix/Suffix Product", hint: "Compute running `prefix` and `suffix` products (resetting on `0`) in one `O(1)`-space pass!" },
+};
+
+const getTimeRank = (t) => {
+  const s = String(t || "").toLowerCase().replace(/\s+/g, "");
+  if (s === "o(1)") return 0;
+  if (s.includes("log") && !s.includes("nlog") && !s.includes("n*log")) return 1;
+  if (/^o\((n|n\+m|v\+e)\)$/.test(s)) return 2;
+  if (s.includes("nlog") || s.includes("n·log") || s.includes("logn)")) return 3;
+  if (s.includes("n²") || s.includes("n^2") || s.includes("n·m") || s.includes("n*m")) return 4;
+  if (s.includes("n³") || s.includes("n^3")) return 5;
+  if (s.includes("2^")) return 6;
+  return 2;
+};
+
+const getSpaceRank = (sp) => {
+  const s = String(sp || "").toLowerCase().replace(/\s+/g, "");
+  if (s === "o(1)") return 0;
+  if (s.includes("log")) return 1;
+  if (s.includes("n²") || s.includes("n^2") || s.includes("n·m") || s.includes("n*m")) return 3;
+  if (s.includes("n") || s.includes("m") || s.includes("v")) return 2;
+  return 0;
+};
+
+const extractSolutionBody = (raw) => {
+  const c = (raw || "").replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
+  const m = c.match(/\bpublic\s*:\s*[^\{]+\{/);
+  if (!m) return c;
+  const start = m.index + m[0].length;
+  let depth = 1;
+  let i = start;
+  while (i < c.length && depth > 0) {
+    if (c[i] === "{") depth++;
+    else if (c[i] === "}") depth--;
+    i++;
+  }
+  return c.slice(start, Math.max(start, i - 1));
+};
+
+const detectNestedLoops = (body) => {
+  let depth = 0;
+  const loopDepths = [];
+  let maxNest = 0;
+  let i = 0;
+  while (i < body.length) {
+    const slice = body.slice(i);
+    const lm = slice.match(/^(?:for|while)\s*\(/);
+    if (lm && (i === 0 || !/[a-zA-Z0-9_]/.test(body[i - 1]))) {
+      let j = i + lm[0].length - 1;
+      let p = 0;
+      while (j < body.length) {
+        if (body[j] === "(") p++;
+        else if (body[j] === ")") { p--; if (p === 0) break; }
+        j++;
+      }
+      let k = j + 1;
+      while (k < body.length && /\s/.test(body[k])) k++;
+      const nextDepth = loopDepths.length + 1;
+      if (nextDepth > maxNest) maxNest = nextDepth;
+      if (body[k] === "{") {
+        loopDepths.push(depth + 1);
+      }
+      i = j + 1;
+      continue;
+    }
+    const ch = body[i];
+    if (ch === "{") depth++;
+    else if (ch === "}") {
+      while (loopDepths.length && loopDepths[loopDepths.length - 1] >= depth) {
+        loopDepths.pop();
+      }
+      depth = Math.max(0, depth - 1);
+    }
+    i++;
+  }
+  return maxNest;
+};
+
+const detectUnusedVars = (body) => {
+  const declRe = /\b(?:int|long\s+long|long|size_t|double|float)\s+([a-zA-Z_]\w*)\s*(?:=\s*[^;,]+)?\s*;/g;
+  const unused = [];
+  let m;
+  while ((m = declRe.exec(body)) !== null) {
+    const name = m[1];
+    if (/^(?:i|j|k|n|m|l|r|low|high|mid|ans|res|result|ret|out)$/i.test(name)) continue;
+    // Strip the declaration itself and standalone increments/decrements like `cnt++;`, `++cnt;`, `cnt += 1;`
+    const withoutDecl = body.slice(0, m.index) + " " + body.slice(m.index + m[0].length);
+    const incRe = new RegExp(`(?:\\b${name}\\s*(?:\\+\\+|--)|(?:\\+\\+|--)\\s*${name}\\b|\\b${name}\\s*[+\\-*/]=\\s*[^;]+)`, "g");
+    const stripped = withoutDecl.replace(incRe, "");
+    const useRe = new RegExp(`\\b${name}\\b`);
+    if (!useRe.test(stripped)) {
+      const wasUpdated = incRe.test(withoutDecl);
+      unused.push({ name, wasUpdated });
+    }
+  }
+  return unused;
+};
+
+const estimateOfflineComplexity = ({ code, problemId, problemName } = {}) => {
+  // Support legacy call shape estimateOfflineComplexity(codeString)
+  if (typeof arguments[0] === "string") {
+    code = arguments[0];
+    problemId = undefined;
+    problemName = "";
+  }
+  const c = (code || "").replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
+  const body = extractSolutionBody(code);
+  const loops = [...body.matchAll(/\b(?:for|while)\s*\(/g)].length;
+  const maxLoopNest = detectNestedLoops(body);
+  const hasSort = /\bsort\s*\(/.test(body);
+  const hasNested = maxLoopNest >= 2;
+  const hasMid = /\bmid\b/.test(body) && /\bwhile\s*\(/.test(body) && loops <= 2 && !hasNested;
+  const hasHash = /\b(?:unordered_map|unordered_set)\s*</.test(body);
+  const hasOrderedMap = /\b(?:map|set|multiset|multimap)\s*</.test(body);
+  const hasStackQueue = /\b(?:stack|queue|priority_queue|deque)\s*</.test(body);
+  const hasLocalVec = /\bvector\s*<[^>]+>\s*[a-zA-Z_]\w*/.test(body);
+  const has2DVec = /\bvector\s*<\s*vector\s*</.test(body);
+  const hasDp = /\bdp\b/.test(body) || /\bmemo\b/.test(body);
+  const hasSwap = /\bswap\s*\(/.test(body);
+  const unusedVars = detectUnusedVars(body);
+
+  const meta = problemId != null ? OPTIMAL_COMPLEXITY_MAP[Number(problemId)] : null;
+  const retVec = /\b(?:vector|string)\s*(?:<[^>]+>)?\s+[a-zA-Z_]\w*\s*\(/.test(c);
+  const isReturningOnlyContainer = Boolean(meta?.returnsContainer || retVec);
+  // Count local vectors; if problem returns a vector and user has ONLY 1 named ans/res/out vector, treat as output space.
+  const localVecMatches = [...body.matchAll(/\bvector\s*<[^>]+>\s*([a-zA-Z_]\w*)/g)].map(x => x[1]);
+  const hasExtraVec = localVecMatches.some(v => !(isReturningOnlyContainer && localVecMatches.length === 1 && /^(?:ans|res|result|out)$/i.test(v)));
+  const usesExtraDS = hasHash || hasOrderedMap || hasStackQueue || hasExtraVec;
+
+  // Detect user's actual Time & Space
   let time = "O(n)";
-  let space = hasHashOrVec ? "O(n)" : "O(1)";
-  let verdict = "optimal";
-  let summary = "Looks linear and clean — double-check if extra memory is strictly needed.";
-  if (hasNested && !hasDp) {
+  let space = usesExtraDS ? (has2DVec ? "O(n·m)" : "O(n)") : "O(1)";
+  if (hasDp) {
+    time = maxLoopNest >= 2 || has2DVec ? "O(n·m)" : "O(n)";
+    space = has2DVec ? "O(n·m)" : (usesExtraDS ? "O(n)" : "O(1)");
+  } else if (maxLoopNest >= 3) {
+    time = "O(n³)";
+  } else if (hasNested) {
     time = "O(n²)";
-    verdict = "improvable";
-    summary = "Detected nested loops — check if HashMap, Two Pointers, Prefix Sum, or Binary Search can bring this down to O(n) or O(n log n).";
   } else if (hasSort) {
     time = "O(n log n)";
-    verdict = "optimal";
-    summary = "Uses sorting — strong general approach; verify if an O(n) counting/hashing pass is possible when range is bounded.";
+  } else if (hasOrderedMap && loops >= 1) {
+    time = "O(n log n)";
   } else if (hasMid) {
     time = "O(log n)";
     space = "O(1)";
-    verdict = "optimal";
-    summary = "Logarithmic Binary Search complexity with constant extra space — interview favorite!";
-  } else if (hasDp) {
-    time = "O(n·m)";
-    space = "O(n·m)";
-    verdict = "improvable";
-    summary = "DP solution accepted! For interviews, mention how you can space-optimize the DP table to 1D/variables.";
+  } else if (loops === 0) {
+    time = "O(1)";
   }
+
+  // Determine optimal target
+  const optimalTime = meta?.time || (hasMid ? "O(log n)" : "O(n)");
+  const optimalSpace = meta?.space || (hasDp ? "O(n)" : (isReturningOnlyContainer && meta?.allowExtraSpace ? "O(n)" : "O(1)"));
+  const approach = meta?.approach || (hasMid ? "Binary Search" : "Optimal Pass");
+
+  // Compute 3-tier verdict: brute | better | optimal
+  const tRank = getTimeRank(time);
+  const optTRank = getTimeRank(optimalTime);
+  const sRank = getSpaceRank(space);
+  const optSRank = getSpaceRank(optimalSpace);
+
+  let tier = "optimal";
+  let summary = "";
+  let optimizeHint = "";
+
+  if (meta) {
+    // Explicit problem-specific check
+    const worseTime = tRank - optTRank;
+    const worseSpace = sRank - optSRank;
+
+    if (worseTime >= 2) {
+      tier = "brute";
+      summary = `Your approach runs in **${time}** time (target: **${optimalTime}** / **${optimalSpace}**). This is a brute-force pass that won't scale cleanly for large constraints.`;
+      optimizeHint = meta.hint;
+    } else if (worseSpace >= 1 && !meta.allowExtraSpace) {
+      // Extra space used when optimal is O(1) — e.g. Move Zeros temp vector = BRUTE FORCE!
+      const isBruteSpace = meta.extraSpaceTier === "brute" || (hasExtraVec && loops >= 2 && !hasSwap);
+      tier = isBruteSpace ? "brute" : "better";
+      summary = isBruteSpace
+        ? `This is a **brute-force extra-space approach** (\`${time}\` time, \`${space}\` space${loops >= 2 ? `, ${loops} loops` : ""}). An interviewer will expect an **in-place \`${optimalSpace}\` space** solution using **${approach}**.`
+        : `Works in \`${time}\` time, but uses **\`${space}\` extra space** (target: **\`${optimalTime}\` / \`${optimalSpace}\`**). One step away from optimal!`;
+      optimizeHint = meta.hint;
+    } else if (worseTime === 1) {
+      tier = "better";
+      summary = `Solid **better** approach (\`${time}\` time, \`${space}\` space), but can be tightened to **\`${optimalTime}\` / \`${optimalSpace}\`** using **${approach}**.`;
+      optimizeHint = meta.hint;
+    } else {
+      tier = "optimal";
+      summary = `Clean **${approach}** complexity (**\`${time}\`** time, **\`${space}\`** space) — matches the interview-optimal target!`;
+    }
+  } else {
+    // Generic heuristic when problem has no entry in OPTIMAL_COMPLEXITY_MAP
+    if (hasNested && !hasDp) {
+      tier = "brute";
+      summary = "Nested loops detected (**brute force**). Check if **HashMap**, **Two Pointers**, **Prefix Sum**, or **Binary Search** can bring time down to `O(n)` or `O(n log n)`.";
+      optimizeHint = "Ask yourself: can you precompute/hash the inner loop lookup, or move two pointers monotonically instead of restarting inside the loop?";
+    } else if (hasDp && has2DVec) {
+      tier = "better";
+      summary = "DP solution accepted! For interviews, explain how to space-optimize the 2D table down to a 1D rolling array or two variables.";
+      optimizeHint = "Since each row usually depends only on the previous row, replace `dp[i][j]` with `prev[]` and `cur[]`.";
+    } else if (hasSort) {
+      tier = "better";
+      summary = "Uses sorting (`O(n log n)`). Strong general approach — check if a single `O(n)` pass, counting, or `unordered_set` beats sorting.";
+      optimizeHint = "Verify whether you truly need global order or just frequency / min-max / membership checks.";
+    } else if (hasMid) {
+      tier = "optimal";
+      summary = "Logarithmic **Binary Search** with `O(1)` extra space — interview favorite!";
+    } else if (hasExtraVec && !isReturningOnlyContainer) {
+      tier = "better";
+      summary = `Linear \`${time}\` time, but allocates an extra vector (**\`O(n)\` space**). Check if you can do this **in-place** in \`O(1)\` space.`;
+      optimizeHint = "Can you solve it with **Two Pointers**, swapping, or prefix state variables instead of copying into a `temp` vector?";
+    } else if (hasHash && !isReturningOnlyContainer && loops >= 1) {
+      tier = "optimal";
+      summary = `Linear **\`${time}\`** time using hashing (\`${space}\` space). Mention in interviews whether an in-place \`O(1)\` space trick applies.`;
+    } else {
+      tier = "optimal";
+      summary = `Clean linear solution (**\`${time}\`** time, **\`${space}\`** space) — solid interview baseline!`;
+    }
+  }
+
+  let cleanupNote = "";
+  if (unusedVars.length > 0) {
+    const names = unusedVars.slice(0, 3).map(v => `\`${v.name}\``).join(", ");
+    const updated = unusedVars.some(v => v.wasUpdated);
+    cleanupNote = `Unused variable ${names}${updated ? " (updated inside loop but never read)" : ""} — remove it for cleaner interview code.`;
+  } else if (tier !== "optimal" && loops >= 3 && !hasNested) {
+    cleanupNote = `Uses ${loops} sequential passes — optimal **${approach}** can usually finish in a single pass.`;
+  }
+
+  const verdict = tier === "optimal" ? "optimal" : "improvable";
+  const followup = meta && tier !== "optimal"
+    ? `Now try writing the **${approach}** version (\`${optimalTime}\` time, \`${optimalSpace}\` space) without looking at hints!`
+    : "Can you explain the worst-case edge case and how this behaves for huge inputs (n = 10⁶)?";
+
   return {
     source: "offline",
+    tier,
+    verdict,
     time,
     space,
-    verdict,
+    optimalTime,
+    optimalSpace,
+    approach,
     summary,
-    followup: "Can you explain the worst-case edge case and how this behaves for huge inputs (n = 10⁶)?",
+    optimizeHint,
+    cleanupNote,
+    followup,
   };
 };
 
-const requestComplexityReview = async ({ cfg, problemName, problemHint, code }) => {
+const requestComplexityReview = async ({ cfg, problemId, problemName, problemHint, code }) => {
+  const baseline = estimateOfflineComplexity({ code, problemId, problemName });
   const key = (cfg?.geminiApiKey || "").trim();
-  if (!key) {
-    const est = estimateOfflineComplexity(code);
-    return { ...est, needsKey: true };
-  }
+  if (!key) return { ...baseline, needsKey: true };
+
   const chosenModel = (cfg?.geminiModel || "auto").trim();
   const prompt = [
-    "You are a senior FAANG interview coach. Analyze the Time and Space Complexity of this ACCEPTED C++ solution.",
-    "Reply STRICT JSON ONLY with keys: time (short like 'O(n)'), space (short like 'O(1)'), verdict ('optimal' or 'improvable'), summary (1-2 crisp Hinglish/English sentences — no full solution code), followup (1 sharp interview follow-up question).",
+    "You are a strict Striver/FAANG senior interview coach. Classify the Time & Space Complexity of this ACCEPTED C++ solution.",
+    "Be STRICT with tiers — DO NOT call brute-force extra-space or nested-loop code 'optimal'!",
+    "- tier: 'brute' (e.g. extra temp array when O(1) Two Pointers exists, or nested loops when O(n)/O(n log n) exists), 'better' (good step up like HashMap/sorting when O(1) or O(n) exists), or 'optimal' (matches true interview optimal TC & SC).",
+    "Reply STRICT JSON ONLY with keys: tier ('brute'|'better'|'optimal'), time (short e.g. 'O(n)'), space (short e.g. 'O(n)'), optimalTime (short), optimalSpace (short), approach (short name e.g. 'Two Pointers'), summary (1-2 crisp Hinglish/English sentences — no full code), optimizeHint (1 actionable nudge toward the optimal approach like 'Can you optimize using Two Pointers?...', empty string if already optimal), cleanupNote (note unused vars/redundant loops if any, else empty string), followup (1 sharp interview follow-up question).",
     `Problem: ${problemName}`,
     problemHint ? `Task: ${problemHint}` : "",
+    baseline.optimalTime ? `Known Optimal Target: ${baseline.optimalTime} time, ${baseline.optimalSpace} space (${baseline.approach})` : "",
     `Accepted C++ Code:\n${(code || "").slice(0, 3500)}`,
   ].filter(Boolean).join("\n\n");
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 20000);
+  const timer = setTimeout(() => controller.abort(), 18000);
   try {
     let candidates = [];
     if (chosenModel && chosenModel !== "auto") candidates.push(chosenModel);
-    const discovered = await discoverGeminiModels(key, controller.signal).catch(() => []);
-    for (const m of discovered) if (!candidates.includes(m)) candidates.push(m);
-    for (const m of ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest"]) {
+    const fastDefaults = ["gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-flash-latest", "gemini-2.5-flash"];
+    const cached = loadGeminiModelCache(key);
+    for (const m of (cached.length ? cached : fastDefaults)) {
       if (!candidates.includes(m)) candidates.push(m);
     }
-    let resData = null;
-    for (const model of candidates.slice(0, 5)) {
+
+    const callModel = async (model, { useThinking = true, useJsonMime = true } = {}) => {
+      const genCfg = { temperature: 0.2, maxOutputTokens: 550 };
+      if (useJsonMime) genCfg.responseMimeType = "application/json";
+      if (useThinking && /^gemini-2\.5/i.test(model)) genCfg.thinkingConfig = { thinkingBudget: 0 };
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
-      const res = await fetch(url, {
+      return fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: controller.signal,
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: {
-            temperature: 0.2,
-            maxOutputTokens: 320,
-            responseMimeType: "application/json",
-            ...(/^gemini-2\.5/i.test(model) ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
-          },
-        }),
+        body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: genCfg }),
       });
-      if (res.ok) { resData = await res.json(); break; }
+    };
+
+    let resData = null;
+    let lastErr = "No working Gemini model found";
+    let usedModel = "";
+
+    for (let i = 0; i < Math.min(candidates.length, 5); i++) {
+      const model = candidates[i];
+      let res = await callModel(model);
+      if (res.status === 400) {
+        const eb = await res.json().catch(() => ({}));
+        const em = eb?.error?.message || "";
+        if (/thinking/i.test(em)) {
+          res = await callModel(model, { useThinking: false, useJsonMime: true });
+        } else if (/responseMimeType|json|mime/i.test(em)) {
+          res = await callModel(model, { useThinking: false, useJsonMime: false });
+        } else {
+          lastErr = `Gemini HTTP 400: ${em.slice(0, 90)}`;
+          if (!/model/i.test(em)) break;
+          continue;
+        }
+      }
+      if (res.ok) {
+        resData = await res.json();
+        usedModel = model;
+        saveGeminiModelCache(key, [model, ...candidates.filter(m => m !== model)]);
+        break;
+      }
+      const errBody = await res.json().catch(() => ({}));
+      const errMsg = errBody?.error?.message || `HTTP ${res.status}`;
+      lastErr = `Gemini HTTP ${res.status}: ${errMsg.slice(0, 90)}`;
       if (![404, 429, 500, 503, 504].includes(res.status)) break;
+      if (res.status === 404 && !cached.length) {
+        const fresh = await discoverGeminiModels(key, controller.signal).catch(() => []);
+        for (const m of fresh) if (!candidates.includes(m)) candidates.push(m);
+      }
     }
-    if (!resData) return { ...estimateOfflineComplexity(code), apiError: "Gemini unavailable — showing instant estimate." };
+
+    if (!resData) return { ...baseline, apiError: `${lastErr} — showing smart offline analysis.` };
     const raw = (resData?.candidates?.[0]?.content?.parts || []).map(p => p.text || "").join("\n").trim();
     const cleaned = raw.replace(/^```(?:json)?\s*/i, "").replace(/```$/, "").trim();
     const match = cleaned.match(/\{[\s\S]*\}/);
     const parsed = JSON.parse(match ? match[0] : cleaned);
+
+    const aiTier = ["brute", "better", "optimal"].includes(parsed.tier)
+      ? parsed.tier
+      : (parsed.verdict === "improvable" ? "better" : baseline.tier);
+    const verdict = aiTier === "optimal" ? "optimal" : "improvable";
     return {
       source: "gemini",
-      time: String(parsed.time || "O(n)").slice(0, 24),
-      space: String(parsed.space || "O(1)").slice(0, 24),
-      verdict: parsed.verdict === "improvable" ? "improvable" : "optimal",
-      summary: String(parsed.summary || "Accepted cleanly!"),
-      followup: parsed.followup ? String(parsed.followup) : "",
+      model: usedModel,
+      tier: aiTier,
+      verdict,
+      time: String(parsed.time || baseline.time).slice(0, 24),
+      space: String(parsed.space || baseline.space).slice(0, 24),
+      optimalTime: String(parsed.optimalTime || baseline.optimalTime).slice(0, 24),
+      optimalSpace: String(parsed.optimalSpace || baseline.optimalSpace).slice(0, 24),
+      approach: String(parsed.approach || baseline.approach).slice(0, 40),
+      summary: String(parsed.summary || baseline.summary),
+      optimizeHint: aiTier === "optimal" ? "" : String(parsed.optimizeHint || baseline.optimizeHint || ""),
+      cleanupNote: String(parsed.cleanupNote || baseline.cleanupNote || ""),
+      followup: parsed.followup ? String(parsed.followup) : baseline.followup,
     };
-  } catch {
-    return { ...estimateOfflineComplexity(code), apiError: "AI unavailable — showing instant estimate." };
+  } catch (err) {
+    const reason = err?.name === "AbortError" ? "Request timed out" : (err?.message ? String(err.message).slice(0, 80) : "Invalid AI response");
+    return { ...baseline, apiError: `${reason} — showing smart offline analysis.` };
   } finally {
     clearTimeout(timer);
   }
@@ -2808,11 +3140,14 @@ function Dashboard({ profile, progress, activity, restores, skippedDays, onSkipT
                     <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                       <span style={{ width: 7, height: 7, borderRadius: "50%", background: diffCol }} />
                       <span style={{ fontSize: 11, fontWeight: 700, color: diffCol }}>{p.difficulty}</span>
-                      {cx?.time && (
-                        <span style={{ fontSize: 10, fontWeight: 800, fontFamily: "'JetBrains Mono', monospace", padding: "1px 6px", borderRadius: 5, color: cx.verdict === "improvable" ? "#FCD34D" : "#4ADE80", background: cx.verdict === "improvable" ? "rgba(245,158,11,0.14)" : "rgba(63,185,80,0.14)", border: `1px solid ${cx.verdict === "improvable" ? "rgba(251,191,36,0.35)" : "rgba(74,222,128,0.35)"}` }}>
-                          ⚡ {cx.time}/{cx.space}
-                        </span>
-                      )}
+                      {cx?.time && (() => {
+                        const tm = COMPLEXITY_TIER_META[getComplexityTier(cx)];
+                        return (
+                          <span style={{ fontSize: 10, fontWeight: 800, fontFamily: "'JetBrains Mono', monospace", padding: "1px 6px", borderRadius: 5, color: tm.color, background: tm.bg, border: `1px solid ${tm.border}` }}>
+                            {tm.icon} {cx.time}/{cx.space}
+                          </span>
+                        );
+                      })()}
                       <NotesIndicator progress={progress} problemId={p.id} />
                     </div>
                     <LinkPills p={p} compact />
@@ -4653,14 +4988,20 @@ const requestAiHint = async ({ cfg, problemName, problemHint, code, verdict, com
 
 function renderHintText(text) {
   if (!text) return null;
-  const parts = String(text).split(/(`[^`]+`)/g);
-  return parts.map((part, i) =>
-    part.startsWith("`") && part.endsWith("`") ? (
-      <code key={i} style={{ padding: "1px 5px", borderRadius: 5, background: "rgba(255,255,255,0.09)", color: "#FDE68A", fontFamily: "'JetBrains Mono', monospace", fontSize: "0.92em", fontWeight: 700 }}>
-        {part.slice(1, -1)}
-      </code>
-    ) : part
-  );
+  const parts = String(text).split(/(`[^`]+`|\*\*[^*]+\*\*)/g);
+  return parts.map((part, i) => {
+    if (part.startsWith("`") && part.endsWith("`")) {
+      return (
+        <code key={i} style={{ padding: "1px 5px", borderRadius: 5, background: "rgba(255,255,255,0.09)", color: "#FDE68A", fontFamily: "'JetBrains Mono', monospace", fontSize: "0.92em", fontWeight: 700 }}>
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    if (part.startsWith("**") && part.endsWith("**")) {
+      return <strong key={i} style={{ color: "#FFFFFF", fontWeight: 800 }}>{part.slice(2, -2)}</strong>;
+    }
+    return part;
+  });
 }
 
 function AiHintBox({ state, onJumpLine, onStronger, onClose, onOpenSettings }) {
@@ -5529,6 +5870,7 @@ function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, saved
     setComplexityState({ loading: true, data: null });
     const data = await requestComplexityReview({
       cfg,
+      problemId: problem.id,
       problemName: problem.name,
       problemHint: spec?.hint || "",
       code: activeCode,
@@ -5538,12 +5880,19 @@ function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, saved
       onSaveComplexity({
         time: data.time,
         space: data.space,
+        tier: data.tier,
         verdict: data.verdict,
+        optimalTime: data.optimalTime || "",
+        optimalSpace: data.optimalSpace || "",
+        approach: data.approach || "",
         summary: data.summary,
+        optimizeHint: data.optimizeHint || "",
+        cleanupNote: data.cleanupNote || "",
         updatedAt: todayKey(),
       });
     }
-    onToast?.(`⚡ ${data.time} Time · ${data.space} Space`, data.verdict === "optimal" ? "rgba(74,222,128,0.55)" : "rgba(251,191,36,0.55)");
+    const tm = COMPLEXITY_TIER_META[getComplexityTier(data)];
+    onToast?.(`${tm.icon} ${tm.shortLabel}: ${data.time} Time · ${data.space} Space`, tm.toastBorder);
   };
 
   const applyMarkers = (markers) => {
@@ -6215,46 +6564,66 @@ function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, saved
                             </div>
                           </div>
 
-                          {results.allPassed && complexityState && (
-                            <div style={{
-                              marginTop: 4, padding: "11px 12px", borderRadius: 10,
-                              background: "rgba(10,14,24,0.88)",
-                              border: `1px solid ${complexityState.data?.verdict === "improvable" ? "rgba(251,191,36,0.45)" : "rgba(74,222,128,0.42)"}`,
-                              display: "flex", flexDirection: "column", gap: 7,
-                            }}>
-                              {complexityState.loading ? (
-                                <div style={{ fontSize: 12, color: "#CBD5E1" }}>Analyzing Time & Space complexity of your accepted code…</div>
-                              ) : complexityState.data ? (
-                                <>
-                                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-                                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                                      <span style={{ fontSize: 11, fontWeight: 800, fontFamily: "'JetBrains Mono', monospace", padding: "2px 8px", borderRadius: 7, color: "#67E8F9", background: "rgba(34,211,238,0.14)", border: "1px solid rgba(34,211,238,0.38)" }}>
-                                        ⏱ {complexityState.data.time}
-                                      </span>
-                                      <span style={{ fontSize: 11, fontWeight: 800, fontFamily: "'JetBrains Mono', monospace", padding: "2px 8px", borderRadius: 7, color: "#C4B5FD", background: "rgba(167,139,250,0.14)", border: "1px solid rgba(167,139,250,0.38)" }}>
-                                        💾 {complexityState.data.space}
+                          {results.allPassed && complexityState && (() => {
+                            const cxData = complexityState.data;
+                            const cxTier = getComplexityTier(cxData);
+                            const tm = COMPLEXITY_TIER_META[cxTier];
+                            return (
+                              <div style={{
+                                marginTop: 4, padding: "11px 12px", borderRadius: 10,
+                                background: "rgba(10,14,24,0.92)",
+                                border: `1px solid ${cxData ? tm.cardBorder : "rgba(148,163,184,0.3)"}`,
+                                display: "flex", flexDirection: "column", gap: 8,
+                              }}>
+                                {complexityState.loading ? (
+                                  <div style={{ fontSize: 12, color: "#CBD5E1" }}>Analyzing Time & Space complexity of your accepted code…</div>
+                                ) : cxData ? (
+                                  <>
+                                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                                        <span style={{ fontSize: 11, fontWeight: 800, fontFamily: "'JetBrains Mono', monospace", padding: "2px 8px", borderRadius: 7, color: "#67E8F9", background: "rgba(34,211,238,0.14)", border: "1px solid rgba(34,211,238,0.38)" }}>
+                                          ⏱ {cxData.time}
+                                        </span>
+                                        <span style={{ fontSize: 11, fontWeight: 800, fontFamily: "'JetBrains Mono', monospace", padding: "2px 8px", borderRadius: 7, color: "#C4B5FD", background: "rgba(167,139,250,0.14)", border: "1px solid rgba(167,139,250,0.38)" }}>
+                                          💾 {cxData.space}
+                                        </span>
+                                        {cxTier !== "optimal" && cxData.optimalTime && (
+                                          <span style={{ fontSize: 10.5, fontWeight: 700, fontFamily: "'JetBrains Mono', monospace", padding: "2px 8px", borderRadius: 7, color: "#86EFAC", background: "rgba(34,197,94,0.12)", border: "1px solid rgba(74,222,128,0.32)" }}>
+                                            🎯 Target: {cxData.optimalTime} / {cxData.optimalSpace || "O(1)"}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <span style={{ fontSize: 10, fontWeight: 900, letterSpacing: "0.06em", padding: "2px 9px", borderRadius: 99, color: tm.color, background: tm.bg, border: `1px solid ${tm.border}` }}>
+                                        {tm.icon} {tm.label}
                                       </span>
                                     </div>
-                                    <span style={{ fontSize: 10, fontWeight: 900, letterSpacing: "0.06em", padding: "2px 8px", borderRadius: 99, color: complexityState.data.verdict === "improvable" ? "#FDE68A" : "#4ADE80", background: complexityState.data.verdict === "improvable" ? "rgba(245,158,11,0.18)" : "rgba(63,185,80,0.18)", border: `1px solid ${complexityState.data.verdict === "improvable" ? "rgba(251,191,36,0.45)" : "rgba(74,222,128,0.45)"}` }}>
-                                      {complexityState.data.verdict === "improvable" ? "⚡ CAN OPTIMIZE" : "🏆 OPTIMAL"}
-                                    </span>
-                                  </div>
-                                  <div style={{ fontSize: 12, color: "#E2E8F0", lineHeight: 1.5 }}>{renderHintText(complexityState.data.summary)}</div>
-                                  {complexityState.data.followup && (
-                                    <div style={{ fontSize: 11.5, color: "#DDD6FE", background: "rgba(139,92,246,0.12)", borderRadius: 7, padding: "6px 8px" }}>
-                                      🎤 <b>Interview Follow-up:</b> {renderHintText(complexityState.data.followup)}
-                                    </div>
-                                  )}
-                                  {complexityState.data.apiError && (
-                                    <div style={{ fontSize: 10.5, color: "#FCD34D" }}>⚠ {complexityState.data.apiError}</div>
-                                  )}
-                                  {complexityState.data.needsKey && (
-                                    <div><GlowButton variant="cyan" size="sm" onClick={() => setShowSettings(true)}>⚙ Add free Gemini key for AI review</GlowButton></div>
-                                  )}
-                                </>
-                              ) : null}
-                            </div>
-                          )}
+                                    <div style={{ fontSize: 12, color: "#E2E8F0", lineHeight: 1.5 }}>{renderHintText(cxData.summary)}</div>
+                                    {cxTier !== "optimal" && cxData.optimizeHint && (
+                                      <div style={{ fontSize: 11.5, color: "#FEF3C7", background: "rgba(245,158,11,0.12)", border: "1px solid rgba(251,191,36,0.28)", borderRadius: 8, padding: "7px 9px", lineHeight: 1.48 }}>
+                                        🚀 <b>Optimize Hint{cxData.approach ? ` (${cxData.approach})` : ""}:</b> {renderHintText(cxData.optimizeHint)}
+                                      </div>
+                                    )}
+                                    {cxData.cleanupNote && (
+                                      <div style={{ fontSize: 11.5, color: "#BFDBFE", background: "rgba(59,130,246,0.11)", border: "1px solid rgba(96,165,250,0.28)", borderRadius: 8, padding: "6px 9px", lineHeight: 1.45 }}>
+                                        🧹 <b>Cleanup:</b> {renderHintText(cxData.cleanupNote)}
+                                      </div>
+                                    )}
+                                    {cxData.followup && (
+                                      <div style={{ fontSize: 11.5, color: "#DDD6FE", background: "rgba(139,92,246,0.12)", borderRadius: 7, padding: "6px 8px", lineHeight: 1.45 }}>
+                                        🎤 <b>Interview Follow-up:</b> {renderHintText(cxData.followup)}
+                                      </div>
+                                    )}
+                                    {cxData.apiError && (
+                                      <div style={{ fontSize: 10.5, color: "#FCD34D" }}>⚠ {cxData.apiError}</div>
+                                    )}
+                                    {cxData.needsKey && (
+                                      <div><GlowButton variant="cyan" size="sm" onClick={() => setShowSettings(true)}>⚙ Add free Gemini key for AI review</GlowButton></div>
+                                    )}
+                                  </>
+                                ) : null}
+                              </div>
+                            );
+                          })()}
                         </motion.div>
                       )}
 
@@ -6470,6 +6839,7 @@ function ProblemDetail({ problem, progress, onBack, onUpdate, onActivity, onToas
   const [showNotes, setShowNotes] = useState(false);
   const [showTestcases, setShowTestcases] = useState(false);
   const [showJudge, setShowJudge] = useState(false);
+  const judgeCountedThisOpenRef = useRef(false);
 
   const hasArrayJudge = !!ALL_JUDGES[problem.id];
   // Strict rule for Array problems: Solved / Revised unlocks ONLY after passing Submit All (4/4 AC) in C++ Judge!
@@ -6494,14 +6864,22 @@ function ProblemDetail({ problem, progress, onBack, onUpdate, onActivity, onToas
     const isDone = ["Solved", "Revised"].includes(effectiveStatus);
     let revisionHistory = pr.revisionHistory || [];
     let lastSolved = pr.lastSolved;
+    let lastRevised = pr.lastRevised;
+    let nextTimesSolved = timesSolved;
     if (isDone && !wasDone) {
       lastSolved = today;
+      nextTimesSolved = Math.max(1, timesSolved);
       revisionHistory = buildRevisionHistory(today);
+      onActivity(today, 1);
+    } else if (effectiveStatus === "Revised" && pr.status !== "Revised") {
+      lastRevised = today;
+      nextTimesSolved = Math.max(1, pr.timesSolved || timesSolved || 0) + 1;
       onActivity(today, 1);
     } else if (!isDone) {
       revisionHistory = [];
     }
-    onUpdate(problem.id, { status: effectiveStatus, timesSolved, mistakeTags: tags, notes, lastSolved, revisionHistory });
+    onUpdate(problem.id, { status: effectiveStatus, timesSolved: nextTimesSolved, mistakeTags: tags, notes, lastSolved, lastRevised, revisionHistory });
+    setTimesSolved(nextTimesSolved);
     setStatus(effectiveStatus);
     setSaved(true);
     onToast?.("✓ Progress saved!", isDone ? "rgba(63,185,80,0.45)" : undefined);
@@ -6511,10 +6889,12 @@ function ProblemDetail({ problem, progress, onBack, onUpdate, onActivity, onToas
   const markRevisionDone = (stage) => {
     const today = todayKey();
     const revisionHistory = (pr.revisionHistory || []).map(r => r.stage === stage ? { ...r, done: true, doneDate: today } : r);
-    onUpdate(problem.id, { revisionHistory, lastRevised: today });
+    const nextTimesSolved = Math.max(1, pr.timesSolved || timesSolved || 0) + 1;
+    onUpdate(problem.id, { revisionHistory, lastRevised: today, timesSolved: nextTimesSolved });
+    setTimesSolved(nextTimesSolved);
     onActivity(today, 1);
     setRevCompleted(stage);
-    onToast?.(`✦ Revision ${stage} completed!`, "rgba(167,139,250,0.5)");
+    onToast?.(`✦ Revision ${stage} completed! (${nextTimesSolved}× solved)`, "rgba(167,139,250,0.5)");
     setTimeout(() => setRevCompleted(null), 2000);
   };
 
@@ -6545,11 +6925,14 @@ function ProblemDetail({ problem, progress, onBack, onUpdate, onActivity, onToas
                   🔒 Submit in IDE to Solve
                 </span>
               )}
-              {pr.complexity?.time && (
-                <span style={{ color: pr.complexity.verdict === "improvable" ? "#FCD34D" : "#4ADE80", background: pr.complexity.verdict === "improvable" ? "rgba(245,158,11,.14)" : "rgba(63,185,80,.14)", border: `1px solid ${pr.complexity.verdict === "improvable" ? "rgba(251,191,36,.35)" : "rgba(74,222,128,.35)"}`, padding: "2px 9px", borderRadius: 6, fontSize: 11, fontWeight: 800, fontFamily: "'JetBrains Mono', monospace" }}>
-                  ⚡ {pr.complexity.time} · {pr.complexity.space}
-                </span>
-              )}
+              {pr.complexity?.time && (() => {
+                const tm = COMPLEXITY_TIER_META[getComplexityTier(pr.complexity)];
+                return (
+                  <span style={{ color: tm.color, background: tm.bg, border: `1px solid ${tm.border}`, padding: "2px 9px", borderRadius: 6, fontSize: 11, fontWeight: 800, fontFamily: "'JetBrains Mono', monospace" }}>
+                    {tm.icon} {pr.complexity.time} · {pr.complexity.space} ({tm.shortLabel})
+                  </span>
+                );
+              })()}
             </div>
 
             <h1 style={{ fontSize: "clamp(22px, 2.4vw, 27px)", fontWeight: 900, color: "#FFFFFF", margin: "0 0 10px 0", lineHeight: 1.25, letterSpacing: "-0.025em" }}>{problem.name}</h1>
@@ -6575,7 +6958,7 @@ function ProblemDetail({ problem, progress, onBack, onUpdate, onActivity, onToas
                 📝 Notes{cleanNoteLen ? ` · ${cleanNoteLen} chars` : ""}
               </GlowButton>
               {hasArrayJudge && (
-                <GlowButton variant={pr.judgeAccepted ? "green" : "purple"} size="sm" onClick={() => setShowJudge(true)}>
+                <GlowButton variant={pr.judgeAccepted ? "green" : "purple"} size="sm" onClick={() => { judgeCountedThisOpenRef.current = false; setShowJudge(true); }}>
                   {pr.judgeAccepted ? "⚡ Open IDE" : "⚡ Solve in C++ IDE"}
                 </GlowButton>
               )}
@@ -6641,14 +7024,31 @@ function ProblemDetail({ problem, progress, onBack, onUpdate, onActivity, onToas
           <Card>
             <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
               <div>
-                <div style={{ fontSize: 10, color: "#94A3B8", textTransform: "uppercase", letterSpacing: "0.08em", marginBottom: 8, fontWeight: 700 }}>Times Solved</div>
-                <div style={{ display: "flex", gap: 8 }}>
-                  {[1, 2, 3, 4].map(n => (
-                    <button key={n} onClick={() => setTimesSolved(n)}
-                      style={{ flex: 1, height: 36, borderRadius: 8, border: `1px solid ${timesSolved === n ? "#A78BFA75" : "rgba(255,255,255,0.08)"}`, background: timesSolved === n ? "rgba(167,139,250,.2)" : "rgba(22,27,34,0.85)", color: timesSolved === n ? "#EDE9FE" : "#94A3B8", fontSize: 13, fontFamily: "'JetBrains Mono', monospace", cursor: "pointer", fontWeight: 700 }}>
-                      {n === 4 ? "4+" : n}
-                    </button>
-                  ))}
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                  <div style={{ fontSize: 10, color: "#94A3B8", textTransform: "uppercase", letterSpacing: "0.08em", fontWeight: 700 }}>Times Solved</div>
+                  <span style={{ fontSize: 11, fontWeight: 800, color: timesSolved > 0 ? "#C4B5FD" : "#64748B", fontFamily: "'JetBrains Mono', monospace" }}>{timesSolved}×</span>
+                </div>
+                <div style={{ display: "flex", gap: 6 }}>
+                  {[1, 2, 3, 4].map(n => {
+                    const active = n === 4 ? timesSolved >= 4 : timesSolved === n;
+                    return (
+                      <button key={n} onClick={() => setTimesSolved(n)}
+                        style={{ flex: 1, height: 36, borderRadius: 8, border: `1px solid ${active ? "#A78BFA75" : "rgba(255,255,255,0.08)"}`, background: active ? "rgba(167,139,250,.2)" : "rgba(22,27,34,0.85)", color: active ? "#EDE9FE" : "#94A3B8", fontSize: 13, fontFamily: "'JetBrains Mono', monospace", cursor: "pointer", fontWeight: 700 }}>
+                        {n === 4 ? (timesSolved > 4 ? `${timesSolved}` : "4+") : n}
+                      </button>
+                    );
+                  })}
+                  <button
+                    title="Increment Times Solved by 1"
+                    onClick={() => {
+                      const next = timesSolved + 1;
+                      setTimesSolved(next);
+                      onUpdate(problem.id, { timesSolved: next });
+                    }}
+                    style={{ width: 42, height: 36, borderRadius: 8, border: "1px solid rgba(74,222,128,0.4)", background: "rgba(34,197,94,0.14)", color: "#4ADE80", fontSize: 13, fontFamily: "'JetBrains Mono', monospace", cursor: "pointer", fontWeight: 900 }}
+                  >
+                    +1
+                  </button>
                 </div>
               </div>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", paddingTop: 10, borderTop: "1px solid rgba(255,255,255,0.06)" }}>
@@ -6760,18 +7160,32 @@ function ProblemDetail({ problem, progress, onBack, onUpdate, onActivity, onToas
           onMarkSolved={() => {
             const today = todayKey();
             const wasDone = ["Solved", "Revised"].includes(pr.status);
-            setStatus("Solved");
+            const currentCount = Math.max(pr.timesSolved || 0, timesSolved || 0);
+            let nextTimesSolved = Math.max(1, currentCount);
+            if (wasDone && !judgeCountedThisOpenRef.current) {
+              nextTimesSolved = Math.max(1, currentCount) + 1;
+              judgeCountedThisOpenRef.current = true;
+              onActivity(today, 1);
+            } else if (!wasDone) {
+              judgeCountedThisOpenRef.current = true;
+              onActivity(today, 1);
+            }
+            const nextStatus = wasDone ? (pr.status === "Revised" ? "Revised" : "Solved") : "Solved";
+            setStatus(nextStatus);
             const nextPatch = {
-              status: "Solved",
+              status: nextStatus,
               judgeAccepted: true,
               judgeAcceptedAt: today,
-              timesSolved: Math.max(1, timesSolved),
+              timesSolved: nextTimesSolved,
               lastSolved: wasDone ? pr.lastSolved : today,
+              ...(wasDone ? { lastRevised: today } : {}),
               revisionHistory: wasDone ? (pr.revisionHistory || []) : buildRevisionHistory(today),
             };
-            if (!wasDone) onActivity(today, 1);
             onUpdate(problem.id, nextPatch);
-            setTimesSolved(nextPatch.timesSolved);
+            setTimesSolved(nextTimesSolved);
+            if (wasDone && nextTimesSolved > currentCount) {
+              onToast?.(`🎉 Re-solved! Times Solved → ${nextTimesSolved}×`, "rgba(74,222,128,0.55)");
+            }
           }}
           onToast={onToast}
         />
