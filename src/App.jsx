@@ -2548,13 +2548,9 @@ const detectUnusedVars = (body) => {
   return unused;
 };
 
-const estimateOfflineComplexity = ({ code, problemId, problemName } = {}) => {
-  // Support legacy call shape estimateOfflineComplexity(codeString)
-  if (typeof arguments[0] === "string") {
-    code = arguments[0];
-    problemId = undefined;
-    problemName = "";
-  }
+const estimateOfflineComplexity = (input = {}) => {
+  const opts = typeof input === "string" ? { code: input } : (input || {});
+  const { code, problemId } = opts;
   const c = (code || "").replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
   const body = extractSolutionBody(code);
   const loops = [...body.matchAll(/\b(?:for|while)\s*\(/g)].length;
@@ -5868,31 +5864,39 @@ function CppJudgeModal({ isOpen, onClose, problem, isSolved, onMarkSolved, saved
 
   const analyzeComplexity = async () => {
     setComplexityState({ loading: true, data: null });
-    const data = await requestComplexityReview({
-      cfg,
-      problemId: problem.id,
-      problemName: problem.name,
-      problemHint: spec?.hint || "",
-      code: activeCode,
-    });
-    setComplexityState({ loading: false, data });
-    if (data?.time && onSaveComplexity) {
-      onSaveComplexity({
-        time: data.time,
-        space: data.space,
-        tier: data.tier,
-        verdict: data.verdict,
-        optimalTime: data.optimalTime || "",
-        optimalSpace: data.optimalSpace || "",
-        approach: data.approach || "",
-        summary: data.summary,
-        optimizeHint: data.optimizeHint || "",
-        cleanupNote: data.cleanupNote || "",
-        updatedAt: todayKey(),
+    try {
+      const data = await requestComplexityReview({
+        cfg,
+        problemId: problem.id,
+        problemName: problem.name,
+        problemHint: spec?.hint || "",
+        code: activeCode,
       });
+      setComplexityState({ loading: false, data });
+      if (data?.time && onSaveComplexity) {
+        onSaveComplexity({
+          time: data.time,
+          space: data.space,
+          tier: data.tier,
+          verdict: data.verdict,
+          optimalTime: data.optimalTime || "",
+          optimalSpace: data.optimalSpace || "",
+          approach: data.approach || "",
+          summary: data.summary,
+          optimizeHint: data.optimizeHint || "",
+          cleanupNote: data.cleanupNote || "",
+          updatedAt: todayKey(),
+        });
+      }
+      const tm = COMPLEXITY_TIER_META[getComplexityTier(data)];
+      onToast?.(`${tm.icon} ${tm.shortLabel}: ${data.time} Time · ${data.space} Space`, tm.toastBorder);
+    } catch (err) {
+      const fallback = {
+        ...estimateOfflineComplexity({ code: activeCode, problemId: problem.id, problemName: problem.name }),
+        apiError: `${err?.message ? String(err.message).slice(0, 80) : "Analysis error"} — showing offline analysis.`,
+      };
+      setComplexityState({ loading: false, data: fallback });
     }
-    const tm = COMPLEXITY_TIER_META[getComplexityTier(data)];
-    onToast?.(`${tm.icon} ${tm.shortLabel}: ${data.time} Time · ${data.space} Space`, tm.toastBorder);
   };
 
   const applyMarkers = (markers) => {
@@ -6857,6 +6861,17 @@ function ProblemDetail({ problem, progress, onBack, onUpdate, onActivity, onToas
     setStatus(s);
   };
 
+  const tickNextPendingRevision = (history, today) => {
+    const list = history || [];
+    if (!list.length) return { revisionHistory: list, tickedStage: null };
+    const target = list.find(r => !r.done && r.dueDate <= today) || list.find(r => !r.done);
+    if (!target) return { revisionHistory: list, tickedStage: null };
+    return {
+      revisionHistory: list.map(r => r.stage === target.stage ? { ...r, done: true, doneDate: today } : r),
+      tickedStage: target.stage,
+    };
+  };
+
   const handleSave = () => {
     const today = todayKey();
     const effectiveStatus = (["Solved", "Revised"].includes(status) && !canPickSolved) ? "Attempted" : status;
@@ -6866,6 +6881,7 @@ function ProblemDetail({ problem, progress, onBack, onUpdate, onActivity, onToas
     let lastSolved = pr.lastSolved;
     let lastRevised = pr.lastRevised;
     let nextTimesSolved = timesSolved;
+    let tickedStage = null;
     if (isDone && !wasDone) {
       lastSolved = today;
       nextTimesSolved = Math.max(1, timesSolved);
@@ -6874,6 +6890,9 @@ function ProblemDetail({ problem, progress, onBack, onUpdate, onActivity, onToas
     } else if (effectiveStatus === "Revised" && pr.status !== "Revised") {
       lastRevised = today;
       nextTimesSolved = Math.max(1, pr.timesSolved || timesSolved || 0) + 1;
+      const ticked = tickNextPendingRevision(revisionHistory, today);
+      revisionHistory = ticked.revisionHistory;
+      tickedStage = ticked.tickedStage;
       onActivity(today, 1);
     } else if (!isDone) {
       revisionHistory = [];
@@ -6882,7 +6901,7 @@ function ProblemDetail({ problem, progress, onBack, onUpdate, onActivity, onToas
     setTimesSolved(nextTimesSolved);
     setStatus(effectiveStatus);
     setSaved(true);
-    onToast?.("✓ Progress saved!", isDone ? "rgba(63,185,80,0.45)" : undefined);
+    onToast?.(tickedStage ? `✓ Saved · Rev ${tickedStage} ticked done!` : "✓ Progress saved!", isDone ? "rgba(63,185,80,0.45)" : undefined);
     setTimeout(() => setSaved(false), 2000);
   };
 
@@ -7162,15 +7181,21 @@ function ProblemDetail({ problem, progress, onBack, onUpdate, onActivity, onToas
             const wasDone = ["Solved", "Revised"].includes(pr.status);
             const currentCount = Math.max(pr.timesSolved || 0, timesSolved || 0);
             let nextTimesSolved = Math.max(1, currentCount);
+            let nextRevisionHistory = pr.revisionHistory || [];
+            let tickedStage = null;
             if (wasDone && !judgeCountedThisOpenRef.current) {
               nextTimesSolved = Math.max(1, currentCount) + 1;
+              const ticked = tickNextPendingRevision(nextRevisionHistory, today);
+              nextRevisionHistory = ticked.revisionHistory;
+              tickedStage = ticked.tickedStage;
               judgeCountedThisOpenRef.current = true;
               onActivity(today, 1);
             } else if (!wasDone) {
+              nextRevisionHistory = buildRevisionHistory(today);
               judgeCountedThisOpenRef.current = true;
               onActivity(today, 1);
             }
-            const nextStatus = wasDone ? (pr.status === "Revised" ? "Revised" : "Solved") : "Solved";
+            const nextStatus = wasDone ? (pr.status === "Revised" || tickedStage ? "Revised" : "Solved") : "Solved";
             setStatus(nextStatus);
             const nextPatch = {
               status: nextStatus,
@@ -7179,12 +7204,17 @@ function ProblemDetail({ problem, progress, onBack, onUpdate, onActivity, onToas
               timesSolved: nextTimesSolved,
               lastSolved: wasDone ? pr.lastSolved : today,
               ...(wasDone ? { lastRevised: today } : {}),
-              revisionHistory: wasDone ? (pr.revisionHistory || []) : buildRevisionHistory(today),
+              revisionHistory: nextRevisionHistory,
             };
             onUpdate(problem.id, nextPatch);
             setTimesSolved(nextTimesSolved);
             if (wasDone && nextTimesSolved > currentCount) {
-              onToast?.(`🎉 Re-solved! Times Solved → ${nextTimesSolved}×`, "rgba(74,222,128,0.55)");
+              onToast?.(
+                tickedStage
+                  ? `🎉 Re-solved! Rev ${tickedStage} auto-ticked done · Times Solved → ${nextTimesSolved}×`
+                  : `🎉 Re-solved! Times Solved → ${nextTimesSolved}×`,
+                "rgba(74,222,128,0.55)"
+              );
             }
           }}
           onToast={onToast}
