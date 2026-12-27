@@ -11,6 +11,7 @@ import { JUDGE_BATCH_4 } from "./data/judges/batch4.js";
 import { JUDGE_BATCH_5 } from "./data/judges/batch5.js";
 import { JUDGE_BATCH_6 } from "./data/judges/batch6.js";
 import { JUDGE_BATCH_7 } from "./data/judges/batch7.js";
+import AuthGate, { isAuthUnlocked, clearAuthSession } from "./components/AuthGate.jsx";
 
 // ════════════════════════════════════════════════════════════════════════════
 // TOPIC DATA (16 STEPS — STEP 2 SORTING REMOVED)
@@ -7753,6 +7754,7 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const desktopExpanded = false;
   const [profileOpen, setProfileOpen] = useState(false);
+  const [unlocked, setUnlocked] = useState(isAuthUnlocked);
   const [toast, setToast] = useState(null);
   const toastTimerRef = useRef(null);
 
@@ -7851,6 +7853,16 @@ export default function App() {
   const activePage = selected ? null : page;
   const initials = profile.name ? profile.name.split(" ").map(w => w[0]).join("").toUpperCase().slice(0, 2) : "?";
   const viewKey = selected ? `problem-${selected.id}` : page;
+  const handleLock = () => {
+    clearAuthSession();
+    setSidebarOpen(false);
+    setProfileOpen(false);
+    setUnlocked(false);
+  };
+
+  if (!unlocked) {
+    return <AuthGate onUnlock={() => setUnlocked(true)} />;
+  }
 
   return (
     <div style={{ display: "flex", minHeight: "100vh", width: "100%", background: "#03050B", fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif", color: "#E6EDF3", position: "relative" }}>
@@ -8055,6 +8067,12 @@ export default function App() {
               {plan.isSkippedToday ? "🌴 Skipped" : `🎯 ${plan.todayDone}/${plan.todayTarget}`}
             </GlowButton>
           )}
+          <motion.button whileHover={{ scale: 1.07 }} whileTap={{ scale: 0.94 }} onClick={handleLock}
+            title="Lock A2Z Revision Hub"
+            aria-label="Lock A2Z Revision Hub"
+            style={{ width: 34, height: 34, borderRadius: 10, background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.1)", color: "#CBD5E1", fontSize: 13.5, cursor: "pointer", flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center" }}>
+            🔒
+          </motion.button>
           <motion.button whileHover={{ scale: 1.07 }} whileTap={{ scale: 0.94 }} onClick={() => setProfileOpen(true)}
             style={{ width: 34, height: 34, borderRadius: 10, background: `${profile.avatarColor}28`, border: `1px solid ${profile.avatarColor}66`, color: "#FFFFFF", fontSize: 11.5, fontWeight: 800, cursor: "pointer", flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center", boxShadow: `0 0 14px ${profile.avatarColor}30` }}>
             {initials}
